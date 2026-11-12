@@ -2,6 +2,11 @@
 
 *Interviewed 2026-10-12/13. Every key decision below was confirmed explicitly by the user, and the brief was revised after an independent review. It amends the v2 section of `PROJECT_BRIEF.md`.*
 
+*Amended 2026-11-12 (user, while the plan was written):*
+- The foundry/transport-belt proof request is dropped ("Legendary belts don't serve a purpose... Let's not work on legendary belts at all"). The plan proposes a replacement for its mixed-size coverage, which waits for the user's OK.
+- Fuel is required for both burner cases: a burner P, and a burner K under an electric P.
+- What the recon found, and the plan built from it, is in `docs/m2c-plan.md`.
+
 ## Goal
 Generalise `plant_array` along two axes:
 - **the machine:** any non-fluid electric machine, and on request a burner furnace;
@@ -72,7 +77,7 @@ Just the author.
    | automation science | assembler 2 | assembler 2 (gears) | 2 slots |
    | steel from ore | electric furnace | electric furnace (iron plate) | 0 near items, furnace roles |
    | low density structures | assembler 3 | electric furnace (steel) | mixed row, same size |
-   | transport belts | foundry | assembler 3 (gears) | mixed sizes, 5×5, speed-3 fallback |
+   | ~~transport belts~~ | ~~foundry~~ | ~~assembler 3 (gears)~~ | dropped 2026-11-12 (see the amendment above) |
    | steel from ore, by override | stone furnace | stone furnace (iron plate) | burners, fuel |
    | steel from ore, by override | steel furnace | steel furnace (iron plate) | burners, fuel |
 

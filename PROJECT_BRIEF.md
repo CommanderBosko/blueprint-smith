@@ -127,7 +127,7 @@ Better blueprints are the goal; ML is optional. Module and beacon counts come fr
   - The user's in-game spot-check of the pick agrees with the harness.
 - **M2c** (details in `docs/m2c-brief.md`):
   - `blueprint-smith optimise` on `{"item": "automation-science-pack", "rate": 240}` passes the harness under M2b's bar, with whichever intermediate wins, and the user's in-game check of the pick agrees.
-  - Seven proof requests (assembler 1 and 2, electric furnace, a mixed assembler/furnace row, the foundry, and stone and steel furnaces) each pass the harness at a rate needing 4+ product machines a row.
+  - Proof requests (assembler 1 and 2, electric furnace, a mixed assembler/furnace row, and stone and steel furnaces) each pass the harness at a rate needing 4+ product machines a row. *Amended 2026-11-12:* the foundry request is dropped (user: no legendary belts); `docs/m2c-plan.md` proposes a replacement.
   - Every in-scope recipe builds and passes the static checks.
   - The existing confirmed fixtures, the red pick and the green pick (`circuit_block`'s 11×11) don't change.
   - The user decides on the second layout from the comparison report, and signs off the readiness table.

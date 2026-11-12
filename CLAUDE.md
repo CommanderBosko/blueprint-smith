@@ -56,8 +56,8 @@ Scaffolded around draftsman 3.3.1 with four generators:
   - Piece D: the regenerated block ran at 240.5/s in-game with both lanes full (2026-10-12). **M2b is done.**
   - Merged as PR #9 (2026-10-12).
 - **Next: M2c, the plant array for any machine and any one-item intermediate** (`docs/m2c-brief.md`, scoped with the user and independently reviewed 2026-10-12/13).
-  - Done test: `optimise {"item": "automation-science-pack", "rate": 240}`, plus seven proof requests across the other machines.
-  - Next step: write its plan (like `docs/red-circuits-plan.md`). No code yet.
+  - Done test: `optimise {"item": "automation-science-pack", "rate": 240}`, plus proof requests across the other machines. The foundry (belt) request was dropped by the user 2026-11-12.
+  - The plan is written: `docs/m2c-plan.md` (2026-11-12), a draft waiting for the user's sign-off. No code yet.
 - M3 and M4 remain stretch goals.
 
 Logistics and power & fluids generators are paused.
