@@ -67,16 +67,17 @@ def twin():
     return bp, ports
 
 
-def pair():
+def pair(second_link: bool = True):
     """P (0,0) <- inserter <- K (4,0) -> inserter -> P (7,0), K fed ore (x=4) and coal (x=5) from belts to the north,
-    each P's gears out by an inserter onto the belt along y=4. K makes 0.3125 plates/s: 0.156 gears/s."""
+    each P's gears out by an inserter onto the belt along y=4. K makes 0.3125 plates/s: 0.156 gears/s. Without
+    `second_link` the inserter from K to the second P is missing."""
     def gears(x):
         return new_entity("assembling-machine-2", tile_position=(x, 0), recipe="iron-gear-wheel")
 
     bp = blueprint(
         gears(0), new_entity("inserter", tile_position=(3, 1), direction=E),
         new_entity("stone-furnace", tile_position=(4, 0)),
-        new_entity("inserter", tile_position=(6, 1), direction=W), gears(7),
+        *([new_entity("inserter", tile_position=(6, 1), direction=W)] if second_link else []), gears(7),
         new_entity("inserter", tile_position=(4, -1), direction=N),
         new_entity("inserter", tile_position=(5, -1), direction=N), *belts(4, -4, 3, S), *belts(5, -4, 3, S),
         new_entity("inserter", tile_position=(1, 3), direction=N),
@@ -96,11 +97,13 @@ def cases() -> dict[str, tuple[Blueprint, list[Port]]]:
     """name -> (blueprint, the ports to run it with: a coal port left out means that belt is never fed)"""
     t, t_ports = twin()
     p, p_ports = pair()
+    p1, p1_ports = pair(second_link=False)
     return {
         "twin fuelled": (t, keep(t_ports)),
         "twin one dry": (t, keep(t_ports, "coal1")),
         "pair fuelled": (p, keep(p_ports)),
         "pair no coal": (p, keep(p_ports, "coal")),
+        "pair one link": (p1, keep(p1_ports)),
     }
 
 
@@ -216,6 +219,17 @@ def test_a_p_that_unloads_onto_a_belt_lists_no_machine(runs):
         assert p.hands_to == []
         assert p.handed_items == pytest.approx(k.handed_items / 2 / 2, abs=1.5)  # 2 plates a gear
     assert p1.handed_items + p2.handed_items == pytest.approx(r.outputs[0].count, abs=2)  # what reached the sink
+
+
+def test_mutation_a_k_without_its_second_link_hands_to_one_p_only(runs):
+    """Remove the inserter from K to the second P: the pairing follows the inserters, not the layout's intent."""
+    r, v = runs["pair one link"]
+    k, p1, p2 = at(r, 5.0, 5.0), at(r, 1.5, 5.5), at(r, 8.5, 5.5)
+    assert v.passed, v.problems  # the one P eats all the K makes
+    assert k.unloads == {"machine": 1}
+    assert [(r.machines[h.to].position, h.inserters) for h in k.hands_to] == [(p1.position, 1)]
+    assert k.hands_to[0].items == k.handed_items == pytest.approx(37.5, abs=2)
+    assert (p2.handed_items, p2.crafts) == (0, 0) and p2.statuses == {"item_ingredient_shortage": WINDOW}
 
 
 def test_every_pairing_key_is_in_the_raw_result_and_the_old_ones_stay(runs):
