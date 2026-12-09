@@ -4,15 +4,14 @@
 this module does no geometry. With no modules, normal quality and no research it agrees exactly with `ratios`.
 """
 import math
-import re
 import struct
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from draftsman.data import entities, modules as module_data, qualities, recipes
 
-from . import ratios
+from . import machines, ratios
 from .errors import SpecError
 
 FIELDS = ("speed", "productivity", "consumption", "pollution", "quality")
@@ -124,10 +123,7 @@ def research_bonuses(research: str | Mapping[str, int] | Research = "none") -> R
 
 
 # --- inputs -------------------------------------------------------------------------------------------------
-def _check_quality(quality: str) -> str:
-    if quality not in qualities.raw:
-        raise SpecError(f"unknown quality {quality!r}; known: {', '.join(q for q in qualities.raw if q != 'quality-unknown')}")
-    return quality
+_check_quality = machines.check_quality
 
 
 def quality_level(quality: str) -> int:
@@ -226,11 +222,7 @@ def module_effects(module) -> Effects:
     return _as_effects(_module_effect_pct(_module(module)))
 
 
-def _crafter(machine: str) -> dict:
-    proto = entities.raw.get(machine) if isinstance(machine, str) else None
-    if proto is None or "crafting_speed" not in proto:
-        raise SpecError(f"unknown crafting machine {machine!r}")
-    return proto
+_crafter = machines.prototype
 
 
 def _effect_pct(proto: dict, modules: Iterable, beacons: Iterable) -> dict[str, float]:
@@ -267,14 +259,7 @@ def machine_effects(machine: str, *, modules: Iterable = (), beacons: Iterable =
 
 
 # --- rates --------------------------------------------------------------------------------------------------
-_UNITS = {"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
-
-
-def _watts(energy: str) -> float:
-    m = re.fullmatch(r"\s*([0-9.eE+-]+)\s*([kMGT]?)W\s*", str(energy))
-    if not m:
-        raise SpecError(f"can't read power {energy!r}")
-    return float(m[1]) * _UNITS[m[2]]
+_watts = machines.watts
 
 
 def _products(recipe: str) -> list[dict]:
@@ -328,8 +313,12 @@ class MachineRates:
     crafts_per_second: float
     products: dict[str, float]  # item products/s, productivity included
     ingredients: dict[str, float]  # item ingredients/s
-    power: float  # watts while working: energy_usage x (1 + consumption, floored at -80%) + drain
-    drain: float  # watts, always drawn
+    power: float  # electric watts while working: energy_usage x (1 + consumption, floored at -80%) + drain; 0 for a burner
+    drain: float  # electric watts, always drawn
+    # burners only: heat in watts the fuel supplies while working (what an electric machine's `power` would be), and
+    # the fuel item's rate in items/s. Both are 0 / empty for an electric machine.
+    fuel_power: float = 0.0
+    fuel: dict[str, float] = field(default_factory=dict)
 
     def demand(self, items_per_second: float, item: str | None = None) -> Demand:
         return recipe_demand(self.recipe, items_per_second, productivity=self.productivity, item=item)
@@ -347,16 +336,19 @@ def machine_rates(
     modules: Iterable = (),
     beacons: Iterable = (),
     research: str | Mapping[str, int] | Research = "none",
+    fuel: str = "coal",
 ) -> MachineRates:
     """Rates for one `machine` of `quality` crafting `recipe` with `modules`, the `beacons` reaching it, and `research`.
 
     Modules are `Module`s, names (normal quality), `(name, quality)` pairs or `{"name", "quality"}` mappings.
     Beacons: see `machine_effects`. Validity (allowed effects, slot counts) is the checks' job, not this one's.
+    A burner (stone or steel furnace) draws no electricity: its `power` is 0 and its fuel use is in `fuel_power` and
+    `fuel` (items/s of `fuel`, which it must be able to burn). `fuel` is ignored for electric machines.
     """
     proto = _crafter(machine)
     info = ratios.recipe_info(recipe)
-    categories = proto.get("crafting_categories", [])
-    if info["category"] not in categories:
+    if not machines.capable(machine, recipe):
+        categories = proto.get("crafting_categories", [])
         raise SpecError(
             f"{machine} can't craft {recipe!r} (category {info['category']!r}; it crafts {', '.join(categories)})"
         )
@@ -369,14 +361,13 @@ def machine_rates(
     crafting_speed = proto["crafting_speed"] * speed_mult * (1 + pct["speed"] / 100)
     crafts = crafting_speed / info["time"]
 
-    usage = _watts(proto["energy_usage"])
-    if proto.get("quality_affects_energy_usage"):
-        q = qualities.raw[quality]
-        usage *= (proto.get("energy_usage_quality_multiplier") or {}).get(quality) or q.get("crafting_machine_energy_usage_multiplier", 1)
+    usage = machines.energy_usage(machine, quality)
     source = proto.get("energy_source") or {}
     drain = 0.0
     if source.get("type") == "electric":
         drain = _watts(source["drain"]) if "drain" in source else usage / 30
+    burner = source.get("type") == "burner"
+    heat = machines.fuel_power(machine, quality, fuel, consumption=pct["consumption"] / 100) if burner else 0.0
     return MachineRates(
         machine=machine,
         quality=quality,
@@ -387,23 +378,89 @@ def machine_rates(
         crafts_per_second=crafts,
         products={name: crafts * n for name, n in _per_craft(recipe, productivity).items()},
         ingredients={i["name"]: crafts * i.get("amount", 1) for i in info["ingredients"] if i.get("type", "item") == "item"},
-        power=usage * (1 + pct["consumption"] / 100) + drain,
+        power=0.0 if burner else usage * (1 + pct["consumption"] / 100) + drain,
         drain=drain,
+        fuel_power=heat,
+        fuel={fuel: heat / machines.fuel_energy(fuel)} if burner else {},
     )
 
 
-def entity_rates(entity, *, beacons: Iterable = (), research: str | Mapping[str, int] | Research = "none") -> MachineRates:
-    """`machine_rates` for a draftsman crafting-machine entity: its name, quality, recipe and module requests."""
-    if not getattr(entity, "recipe", None):
-        raise SpecError(f"{entity.name} has no recipe set")
-    return machine_rates(entity.name, entity.recipe, quality=getattr(entity, "quality", None) or "normal",
-                         modules=modules_of(entity), beacons=beacons, research=research)
+def entity_rates(entity, *, beacons: Iterable = (), research: str | Mapping[str, int] | Research = "none",
+                 item: str | None = None, fuel: str = "coal") -> MachineRates:
+    """`machine_rates` for a draftsman crafting-machine entity: its name, quality, recipe and module requests.
+
+    A furnace has no recipe in a blueprint (F13): it picks one from what it's fed, so name that `item` (iron ore for
+    iron plate, iron plate for steel). A recipe the entity does carry wins. `fuel` is what a burner burns.
+    """
+    recipe = getattr(entity, "recipe", None)
+    if not recipe and item is not None and entity.prototype.get("type") == "furnace":
+        recipe = machines.furnace_recipe(item)
+    if not recipe:
+        raise SpecError(f"{entity.name} has no recipe set" + (" (a furnace needs `item`, what it's fed)" if entity.prototype.get("type") == "furnace" else ""))
+    return machine_rates(entity.name, recipe, quality=getattr(entity, "quality", None) or "normal",
+                         modules=modules_of(entity), beacons=beacons, research=research, fuel=fuel)
 
 
 def beacon_power(beacon) -> float:
     """Watts one beacon draws: energy_usage x QualityPrototype::beacon_power_usage_multiplier (legendary 1/6)."""
     b = _beacon(beacon)
     return _watts(entities.raw[b.name]["energy_usage"]) * qualities.raw[b.quality].get("beacon_power_usage_multiplier", 1)
+
+
+# --- the standard fit ---------------------------------------------------------------------------------------
+PRODUCTIVITY_MODULE, SPEED_MODULE = "productivity-module-3", "speed-module-3"
+
+
+def machine_modules(machine: str, recipe: str, quality: str = "normal") -> tuple[Module, ...]:
+    """The standard fit for `machine` crafting `recipe`, one module per slot, all at `quality`: productivity-3
+    where the recipe takes productivity, speed-3 where it refuses (F25: a refused productivity module is ejected). A
+    machine with no slots (assembler 1, the burner furnaces) gets none."""
+    info = machines.info(machine)
+    if not machines.capable(machine, recipe):
+        raise SpecError(f"{machine} can't craft {recipe!r}")
+    allowed = _crafter(machine).get("allowed_effects", ())
+    r = recipes.raw[recipe]
+    if "productivity" in allowed and r.get("allow_productivity", False):
+        module = PRODUCTIVITY_MODULE
+    elif "speed" in allowed and r.get("allow_speed", True):
+        module = SPEED_MODULE
+    else:
+        return ()
+    return (Module(module, _check_quality(quality)),) * info.module_slots
+
+
+def standard_beacon(quality: str = "normal") -> Beacon:
+    """A beacon full of speed-3, all at `quality`."""
+    return Beacon((Module(SPEED_MODULE, _check_quality(quality)),) * entities.raw["beacon"]["module_slots"], quality)
+
+
+def standard_rates(machine: str, recipe: str, quality: str = "normal", beacons: int = 0, *,
+                   research: str | Mapping[str, int] | Research = "all", fuel: str = "coal") -> MachineRates:
+    """Rates for `machine` on `recipe` with the standard fit (`machine_modules`) under `beacons` standard beacons, at
+    `quality`, everything researched unless `research` says otherwise. Beacons a machine doesn't take (F24) do nothing.
+    This generalises `beaconed.plant`, which is this for the electromagnetic plant."""
+    return machine_rates(machine, recipe, quality=quality, modules=machine_modules(machine, recipe, quality),
+                         beacons=[standard_beacon(quality)] * beacons, research=research, fuel=fuel)
+
+
+def throttle(k_rates: MachineRates, p_rates: MachineRates | Sequence[MachineRates], item: str, *, feeds: int = 2) -> float:
+    """The share of full speed the product machines (P) can run at when one intermediate machine (K) hands `item` to
+    all of them by direct insertion (plan finding 2): min(1, K's output of `item` / what the P's eat of it at full
+    speed). A pair is 2 x P at full speed x this, so 2 furnaces eating what one makes run at 50%.
+
+    `p_rates` is one P's rates, standing for `feeds` identical P's (default 2, a K between two); or the rates of each
+    P the K feeds when they differ (different beacon counts) or only one is left (an odd row's last P): then `feeds`
+    is ignored. `k_rates.products` counts productivity; `p_rates.ingredients` doesn't, so the P's own productivity
+    makes no difference here."""
+    ps = [p_rates] * feeds if isinstance(p_rates, MachineRates) else list(p_rates)
+    if not ps:
+        raise SpecError("a K that feeds no P has no throttle")
+    if item not in k_rates.products:
+        raise SpecError(f"{k_rates.machine} on {k_rates.recipe} doesn't make {item!r}")
+    wants = sum(p.ingredients.get(item, 0.0) for p in ps)
+    if not wants:
+        raise SpecError(f"{ps[0].machine} on {ps[0].recipe} doesn't eat {item!r}")
+    return min(1.0, k_rates.products[item] / wants)
 
 
 # --- inserters ---------------------------------------------------------------------------------------------

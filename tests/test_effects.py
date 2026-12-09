@@ -3,9 +3,10 @@ import re
 from pathlib import Path
 
 import pytest
+from draftsman.blueprintable import Blueprint
 from draftsman.entity import new_entity
 
-from blueprint_smith import effects, ratios
+from blueprint_smith import checks, effects, machines, ratios
 from blueprint_smith.effects import Beacon, Module
 from blueprint_smith.errors import SpecError
 from blueprint_smith.harness import server
@@ -209,3 +210,207 @@ def test_technology_table_matches_the_lua_data():
                 found.setdefault(tech, []).append((kinds[m[1]], m[2], float(m[3])))
     assert {t: sorted(fx, key=str) for t, fx in found.items()} == {
         t: sorted(fx, key=str) for t, fx in effects.TECHNOLOGIES.items()}
+
+
+# --- M2c piece A: furnaces, burners, module choice by recipe, and the K throttle (docs/m2c-plan.md) ----------------
+EF, STONE, STEEL, A3 = "electric-furnace", "stone-furnace", "steel-furnace", "assembling-machine-3"
+
+
+def furnace(name=EF, quality=L, modules=2):
+    e = new_entity(name, tile_position=(0, 0), quality=quality)
+    if modules:
+        e.request_modules("productivity-module-3", range(modules), quality)
+    return e
+
+
+def test_a_furnace_entity_picks_its_recipe_from_what_it_is_fed():
+    """F13: a blueprint furnace has no recipe, so the caller names the item it's fed; `entity_rates` used to raise."""
+    e = furnace()
+    beacons = [SPEED_BEACON] * 3
+    iron = effects.entity_rates(e, beacons=beacons, research="all", item="iron-ore")
+    steel = effects.entity_rates(e, beacons=beacons, research="all", item="iron-plate")
+    assert (iron.recipe, steel.recipe) == ("iron-plate", "steel-plate")
+    assert iron == effects.machine_rates(EF, "iron-plate", quality=L, modules=[Module("productivity-module-3", L)] * 2,
+                                         beacons=beacons, research="all")
+    # 3 legendary beacons: speed 5 x (1 + 3 x 625% x 0.5774 rounded - 2 x 15%), prod +50%, +10% steel research
+    assert steel.productivity == pytest.approx(0.6)
+    assert iron.productivity == pytest.approx(0.5)
+    assert steel.products["steel-plate"] == pytest.approx(steel.crafts_per_second * 1.6)
+    assert steel.ingredients == {"iron-plate": pytest.approx(5 * steel.crafts_per_second)}
+    assert steel.crafts_per_second == pytest.approx(steel.crafting_speed / 16)
+
+
+def test_a_furnace_with_no_item_still_has_no_recipe():
+    with pytest.raises(SpecError, match="furnace needs"):
+        effects.entity_rates(furnace())
+    with pytest.raises(SpecError, match="no furnace recipe"):
+        effects.entity_rates(furnace(), item="iron-gear-wheel")
+    plant = new_entity(EM, tile_position=(0, 0))
+    with pytest.raises(SpecError, match="has no recipe set"):
+        effects.entity_rates(plant, item="iron-ore")  # only a furnace picks its recipe from what it is fed
+    assert effects.entity_rates(new_entity(EM, tile_position=(0, 0), recipe="copper-cable")).recipe == "copper-cable"
+
+
+@pytest.mark.parametrize("name, speed", [(STONE, 1), (STEEL, 2)])
+def test_a_burner_draws_fuel_not_electricity(name, speed):
+    """Plan: "burner fuel as items/s, and a power figure for burners that isn't electric-sized": no electric power
+    or drain, 90 kW of heat from 0.0225 coal/s while it works, whatever its quality."""
+    for quality in ("normal", L):
+        r = effects.machine_rates(name, "steel-plate", quality=quality, research="all")
+        assert (r.power, r.drain) == (0.0, 0.0)
+        assert r.fuel_power == pytest.approx(90e3)
+        assert r.fuel == {"coal": pytest.approx(0.0225)}
+        assert r.crafting_speed == pytest.approx(speed * effects.quality_multiplier(quality))
+        assert r.fuel["coal"] == pytest.approx(machines.fuel_rate(name, quality, "coal"))
+    assert effects.machine_rates(name, "steel-plate", fuel="solid-fuel").fuel == {"solid-fuel": pytest.approx(0.0075)}
+    assert effects.machine_rates(name, "steel-plate", fuel="solid-fuel").fuel_power == pytest.approx(90e3)
+
+
+def test_a_burner_furnace_entity_and_its_fuel():
+    r = effects.entity_rates(furnace(STEEL, L, modules=0), item="iron-plate", research="all", beacons=[SPEED_BEACON] * 4)
+    assert r.recipe == "steel-plate" and r.crafting_speed == pytest.approx(5)  # no slots, no beacon effects (F24)
+    assert r.products["steel-plate"] == pytest.approx(5 / 16 * 1.1)  # steel research +10%
+    assert r.fuel == {"coal": pytest.approx(0.0225)} and r.power == 0
+    with pytest.raises(SpecError, match="isn't a fuel"):
+        effects.entity_rates(furnace(STEEL, L, modules=0), item="iron-plate", fuel="iron-plate")
+    with pytest.raises(SpecError, match="can't burn"):
+        effects.machine_rates(STONE, "iron-plate", fuel="nutrients")
+
+
+def test_electric_machines_have_no_fuel_and_ignore_the_fuel_argument():
+    for name in (EM, EF, A3):
+        recipe = {EM: "copper-cable", EF: "iron-plate", A3: "iron-gear-wheel"}[name]
+        r = effects.machine_rates(name, recipe)
+        assert r.fuel == {} and r.fuel_power == 0.0 and r.power > 0
+        assert effects.machine_rates(name, recipe, fuel="not-a-fuel") == r
+
+
+def test_the_electric_furnace_matches_prototype_power():
+    r = effects.machine_rates(EF, "iron-plate")
+    assert (r.power, r.drain) == (pytest.approx(180e3 + 6e3), pytest.approx(6e3))
+
+
+# the standard fit: prod-3 in every slot where the recipe takes productivity, speed-3 where it refuses (F25)
+@pytest.mark.parametrize("machine, recipe, module, slots", [
+    (EM, "electronic-circuit", "productivity-module-3", 5),
+    (A3, "iron-gear-wheel", "productivity-module-3", 4),
+    (A3, "automation-science-pack", "productivity-module-3", 4),
+    (A3, "pipe", "speed-module-3", 4),  # the recipe refuses productivity
+    (A3, "pipe-to-ground", "speed-module-3", 4),
+    (A3, "transport-belt", "speed-module-3", 4),
+    ("assembling-machine-2", "iron-gear-wheel", "productivity-module-3", 2),
+    ("assembling-machine-2", "pipe", "speed-module-3", 2),
+    (EF, "iron-plate", "productivity-module-3", 2),
+    (EF, "steel-plate", "productivity-module-3", 2),
+    ("foundry", "transport-belt", "speed-module-3", 4),  # pressing refuses it; the base +50% stays (F21)
+])
+def test_machine_modules_pick_productivity_unless_the_recipe_refuses_it(machine, recipe, module, slots):
+    fit = effects.machine_modules(machine, recipe, L)
+    assert fit == (Module(module, L),) * slots
+    e = new_entity(machine, tile_position=(0, 0), quality=L, **({"recipe": recipe} if machine != EF else {}))
+    e.request_modules(fit[0].name, range(slots), L)
+    bp = Blueprint()
+    bp.entities.append(e)
+    assert checks.module_validity(bp) == []  # the game accepts it (F25)
+    assert effects.modules_of(e) == list(fit)
+
+
+@pytest.mark.parametrize("machine, recipe", [("assembling-machine-1", "iron-gear-wheel"), (STONE, "steel-plate"),
+                                              (STEEL, "iron-plate")])
+def test_slotless_machines_get_no_modules_instead_of_a_key_error(machine, recipe):
+    assert effects.machine_modules(machine, recipe, L) == ()
+    r = effects.standard_rates(machine, recipe, L, beacons=4)
+    assert r.effects == effects.Effects() and r.productivity == pytest.approx(0.1 if recipe == "steel-plate" else 0.0)
+
+
+def test_a_refused_productivity_module_is_what_module_validity_flags():
+    """Mutation: pipe-to-ground in an assembler with the productivity-3 a naive fit would use fails the game's rule
+    (F25), where the fit `machine_modules` picks passes."""
+    e = new_entity(A3, tile_position=(0, 0), quality=L, recipe="pipe-to-ground")
+    e.request_modules("productivity-module-3", range(4), L)
+    bp = Blueprint()
+    bp.entities.append(e)
+    assert any("productivity not allowed" in p for p in checks.module_validity(bp))
+
+
+def test_machine_modules_reject_a_recipe_the_machine_cannot_craft():
+    with pytest.raises(SpecError, match="can't craft"):
+        effects.machine_modules(EF, "iron-gear-wheel", L)
+    with pytest.raises(SpecError, match="quality"):
+        effects.machine_modules(A3, "iron-gear-wheel", "mythic")
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 4, 5])
+@pytest.mark.parametrize("recipe", ["electronic-circuit", "copper-cable"])
+def test_the_standard_rates_are_the_plants_when_the_machine_is_the_plant(n, recipe):
+    """The standard fit generalises `beaconed.plant`: for the electromagnetic plant it is the same call."""
+    assert effects.standard_rates(EM, recipe, L, n) == em_circuits(n, recipe, research="all")
+
+
+def test_standard_beacon_is_a_legendary_beacon_of_speed_3():
+    assert effects.standard_beacon(L) == SPEED_BEACON
+    assert effects.standard_beacon() == Beacon([Module("speed-module-3")] * 2)
+    assert len(effects.standard_beacon("rare").modules) == 2
+
+
+# the K throttle (plan finding 2): one K hands to two P
+def test_a_furnace_k_under_two_p_runs_them_at_75_percent_with_modules_and_beacons():
+    for beacons in (0, 3, 4):
+        k = effects.standard_rates(EF, "iron-plate", L, beacons)
+        p = effects.standard_rates(EF, "steel-plate", L, beacons)
+        assert effects.throttle(k, p, "iron-plate") == pytest.approx(0.75)  # the pair is 133% used
+        pair = 2 * p.products["steel-plate"] * effects.throttle(k, p, "iron-plate")
+        assert pair == pytest.approx(1.5 * p.products["steel-plate"])
+
+
+def test_without_modules_a_furnace_k_runs_two_p_at_50_percent():
+    """F12: one iron furnace makes exactly what one steel furnace eats, so two are 200% used."""
+    k, p = effects.machine_rates(EF, "iron-plate"), effects.machine_rates(EF, "steel-plate")
+    assert k.products["iron-plate"] == pytest.approx(p.ingredients["iron-plate"])
+    assert effects.throttle(k, p, "iron-plate") == pytest.approx(0.5)
+    assert effects.throttle(k, p, "iron-plate", feeds=1) == 1.0  # an odd row's last P
+    assert effects.throttle(k, [p], "iron-plate") == 1.0
+
+
+@pytest.mark.parametrize("machine", [STONE, STEEL])
+def test_burner_furnace_pairs_run_at_50_percent(machine):
+    k = effects.standard_rates(machine, "iron-plate", L)
+    p = effects.standard_rates(machine, "steel-plate", L)
+    assert effects.throttle(k, p, "iron-plate") == pytest.approx(0.5)
+
+
+def test_pipe_to_ground_over_pipe_throttle_is_0_05():
+    """Plan row 5: a pipe assembler makes 1 pipe a craft, pipe-to-ground eats 10, so 2 P use 20 x a K's output."""
+    k = effects.standard_rates(A3, "pipe", L, 4)
+    p = effects.standard_rates(A3, "pipe-to-ground", L, 4)
+    assert effects.throttle(k, p, "pipe") == pytest.approx(0.05)
+    assert effects.throttle(k, p, "pipe", feeds=1) == pytest.approx(0.1)
+
+
+def test_throttle_with_different_p_counts_sums_what_each_eats():
+    k = effects.standard_rates(A3, "pipe", L, 3)
+    slow, fast = (effects.standard_rates(A3, "pipe-to-ground", L, n) for n in (3, 4))
+    both = effects.throttle(k, [slow, fast], "pipe")
+    assert both == pytest.approx(k.products["pipe"] / (slow.ingredients["pipe"] + fast.ingredients["pipe"]))
+    assert effects.throttle(k, [slow, slow], "pipe") == pytest.approx(effects.throttle(k, slow, "pipe"))
+    assert effects.throttle(k, fast, "pipe") < effects.throttle(k, slow, "pipe")
+
+
+def test_throttle_never_exceeds_1_and_scales_with_the_k():
+    k = effects.standard_rates(EM, "copper-cable", L, 4)
+    p = effects.standard_rates(EM, "advanced-circuit", L, 4)
+    assert effects.throttle(k, p, "copper-cable") == 1.0  # a cable plant has plenty (the red block)
+    weak = effects.machine_rates(EM, "copper-cable")  # mutation: a K with no modules or beacons falls short
+    assert effects.throttle(weak, p, "copper-cable") == pytest.approx(weak.products["copper-cable"] / (2 * p.ingredients["copper-cable"]))
+    assert effects.throttle(weak, p, "copper-cable") < 1.0
+
+
+def test_throttle_rejects_a_mismatched_pair():
+    k = effects.standard_rates(EF, "iron-plate", L, 3)
+    p = effects.standard_rates(EF, "steel-plate", L, 3)
+    with pytest.raises(SpecError, match="doesn't make"):
+        effects.throttle(k, p, "steel-plate")
+    with pytest.raises(SpecError, match="doesn't eat"):
+        effects.throttle(k, k, "iron-plate")
+    with pytest.raises(SpecError, match="no P"):
+        effects.throttle(k, [], "iron-plate")
