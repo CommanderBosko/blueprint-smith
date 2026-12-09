@@ -57,7 +57,7 @@ Scaffolded around draftsman 3.3.1 with four generators:
   - Merged as PR #9 (2026-10-12).
 - **Next: M2c, the plant array for any machine and any one-item intermediate** (`docs/m2c-brief.md`, scoped with the user and independently reviewed 2026-10-12/13).
   - Done test: `optimise {"item": "automation-science-pack", "rate": 240}`, plus proof requests across the other machines. The foundry (belt) request was dropped by the user 2026-11-12.
-  - The plan is written: `docs/m2c-plan.md` (2026-11-12), a draft waiting for the user's sign-off. No code yet.
+  - The plan is `docs/m2c-plan.md` (2026-11-12), approved by the user 2026-12-08 with all seven decisions as recommended. Work is on branch `v2-m2c`: pieces A–D go to sub-agents in worktrees, the generator stages E1–E7 stay in the main session, and the user approves the E3 ASCII preview of the front end before any front-end code.
 - M3 and M4 remain stretch goals.
 
 Logistics and power & fluids generators are paused.

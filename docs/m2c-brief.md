@@ -3,9 +3,11 @@
 *Interviewed 2026-10-12/13. Every key decision below was confirmed explicitly by the user, and the brief was revised after an independent review. It amends the v2 section of `PROJECT_BRIEF.md`.*
 
 *Amended 2026-11-12 (user, while the plan was written):*
-- The foundry/transport-belt proof request is dropped ("Legendary belts don't serve a purpose... Let's not work on legendary belts at all"). The plan proposes a replacement for its mixed-size coverage, which waits for the user's OK.
+- The foundry/transport-belt proof request is dropped ("Legendary belts don't serve a purpose... Let's not work on legendary belts at all"). The plan's replacement rows (engine units, pipe-to-ground, the burner-helper row) were approved 2026-12-08.
 - Fuel is required for both burner cases: a burner P, and a burner K under an electric P.
 - What the recon found, and the plan built from it, is in `docs/m2c-plan.md`.
+
+*Amended 2026-12-08 (user, approving the plan):* all seven plan decisions as recommended. The harness fails a run on `no_fuel` (amends P2). The foundry, 4×4-over-3×3 pairs and the 11 pairs with over 64 K per P are static-only. The scope narrowings stand: Nauvis-only deterministic item recipes, a K taller than its P is rejected, a shorter K runs unbeaconed. Coverage is the 162 pairs, roles are read from entity tags, and the front end gets an ASCII preview for the user first.
 
 ## Goal
 Generalise `plant_array` along two axes:

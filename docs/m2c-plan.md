@@ -1,7 +1,7 @@
 # M2c plan: the plant array for any machine and any one-item intermediate
 
 The plan for `docs/m2c-brief.md` (scoped with the user 2026-10-12/13). Written 2026-11-12 from four read-only recon passes (the generator's geometry, the solver's numbers, a survey of every in-scope recipe, the optimiser and harness), then revised after an independent review and a re-check of every number against the generator's own geometry.
-- **Status: draft for the user's sign-off. No code until it's approved.** Branch when approved: `v2-m2c`.
+- **Status: approved by the user 2026-12-08, all seven decisions as recommended (see "Decisions" at the end). Work is on branch `v2-m2c`.**
 - **The user's two changes on 2026-11-12:** no legendary-belt request (the foundry proof row goes), and fuel for both burner cases (a burner P and a burner K under an electric P).
 - **How the numbers were made.** A scratch script reproduces the generator's `row_layout`, `band` and `_reaches` with the machine sizes as parameters, then asks the solver for each machine's rate at the beacon counts the geometry gives. It reproduces the red block exactly (EM/EM, 4 a row, east beacon: beacons 4, 4, 4, 5 and 240.53/s against the game's 240.5, F19). Piece A re-derives every figure below and pins it in a test before anything relies on it. Line references were checked against the source on 2026-11-12.
 
@@ -122,7 +122,7 @@ Legendary quality multiplies speed by 2.5. Size, slots, beacon eligibility and c
 
 The harness stage is cheap when a pass lands in batch 1. A default run cap per skeleton bounds the worst case. **Precedence:** the union is ranked by footprint alone (`optimise.py:143-154`), so a smaller `plant_array` green block would beat `circuit_block`'s 11×11 and break the brief's regression rule. `plant_array`'s skeletons therefore return nothing for a request a bespoke generator also answers, unless the request names the generator. `circuit_block.variants` is untouched. The red and green picks get tests.
 
-**Harness (B).** One bar changes, and it's the user's P2, so it needs the user's OK:
+**Harness (B).** One bar changes, and it's the user's P2. The user approved it 2026-12-08:
 - **`no_fuel` fails a run.** It isn't blocked or failed today (`verdict.py:18`, it only lowers `working`). The harness feeds fuel without limit, so any `no_fuel` means the layout doesn't deliver it, unlike idle from spare capacity. Rows 6–8 need it.
 - The growth floor, `max(3, biggest hand)` (`verdict.py:27-33`), stays as it is. No proof row makes more than 3 items a craft after productivity, so nothing needs a change yet.
 - Idle and unpowered time stay unjudged.
@@ -165,7 +165,9 @@ The harness stage is cheap when a pass lands in batch 1. A default run cap per s
 | A beacon for a K shorter by 2 | the notch under K (rows `Hk..Hp`), only needed for a foundry P over a 3×3 K | extension |
 | A growth floor by items per craft | `verdict.py:27-33`, once a recipe makes more than 3 items a craft | extension |
 
-## Decisions I need from you
+## Decisions (answered 2026-12-08)
+
+The user answered "all recommended" to all seven, and confirmed the reading of the belt answer: the foundry stays in the machine table, static builds only. Work then starts as in "Parallel waves": pieces A–D to sub-agents in worktrees, E1 in the main session, and E3's ASCII preview goes to the user before any front-end code.
 
 1. **The proof table.** Row 4 is engine units, not low density structure (its copper lane caps it near 25.2/s, so it can't force 4+ P a row). Row 5 is pipe-to-ground over pipe, for the speed-3 fallback and the same item on both belts. Row 8 proves far-mode fuel with a burner K. No 4×4-over-3×3 row exists, because every such pair is K-starved.
 2. **The P2 amendment:** a `no_fuel` failure bar. The growth-floor change I first proposed is dropped.
