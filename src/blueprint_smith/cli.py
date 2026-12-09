@@ -12,7 +12,7 @@ from draftsman.utils import string_to_JSON
 from . import generators, harness
 from .errors import BuildError, SpecError
 from .evaluate import evaluate
-from .optimise import Optimised, optimise
+from .optimise import SKELETON_RUNS, Optimised, optimise
 from .pipeline import BuildResult, build
 
 
@@ -103,6 +103,12 @@ def _report(found: Optimised) -> None:
     err = sys.stderr
     print(f"optimise: {found.variants} variant(s), {len(found.rejected)} rejected, {found.runs} harness run(s)",
           file=err)
+    if found.offered:  # the staged search (M2c): how far the skeletons got
+        print(f"optimise: staged, {found.offered} skeleton(s) offered, {found.dropped} dropped unbuilt (solver bound "
+              f"under 98%, or a burner the request doesn't name), {len(found.skeletons)} built, {found.tried} "
+              f"expanded and run", file=err)
+    for note in found.notes:
+        print(f"note: {note}", file=err)
     for spec, why in found.rejected:
         print(f"  rejected {json.dumps(spec, default=str)}: {why}", file=err)
     several = len({c.spec["type"] for c in found.candidates}) > 1
@@ -119,7 +125,8 @@ def _report(found: Optimised) -> None:
             print(f"    run kept in {c.evaluation.result.run_dir}", file=err)
     if found.winner is None:
         unrun = sum(c.evaluation is None for c in found.candidates)
-        why = f"; {unrun} built variant(s) not run (--max-runs)" if unrun else ""
+        caps = "--max-runs or --skeleton-runs" if found.offered else "--max-runs"
+        why = f"; {unrun} built variant(s) not run ({caps})" if unrun else ""
         print(f"nothing passed the harness{why}", file=err)
         return
     w = found.winner
@@ -127,6 +134,11 @@ def _report(found: Optimised) -> None:
     print(json.dumps(w.spec, indent=2), file=err)
     for line in w.evaluation.verdict.summary:
         print(f"harness: {line}", file=err)
+    inputs = [p for p in w.built.ports if p.role == "input"]
+    if inputs:  # what the user must belt in: one line per input belt, since two belts may carry the same item
+        print("input belts:", file=err)
+        for p in inputs:
+            print(f"  {p.item}: {p.rate:.1f}/s on {p.belt}" + (f", stacked {p.stack}" if p.stack > 1 else ""), file=err)
     for n in w.built.notes:
         print(n, file=err)
 
@@ -134,7 +146,7 @@ def _report(found: Optimised) -> None:
 def _cmd_optimise(args) -> int:
     try:
         found = optimise(_load_spec(args.request), evaluator=evaluate, jobs=args.jobs, max_runs=args.max_runs,
-                         keep_dir=args.keep_run)
+                         keep_dir=args.keep_run, skeleton_runs=args.skeleton_runs)
     except SpecError as e:
         print(f"request error: {e}", file=sys.stderr)
         return 2
@@ -205,6 +217,9 @@ def main(argv: list[str] | None = None) -> int:
     o.add_argument("--spec-out", metavar="FILE", help="write the winner's spec to a file as JSON")
     o.add_argument("--jobs", type=_positive, help="harness runs at once (default: the CPU count, at most 8)")
     o.add_argument("--max-runs", type=_positive, help="stop after this many harness runs, passed or not")
+    o.add_argument("--skeleton-runs", type=_positive, metavar="N",
+                   help=f"most harness runs one skeleton gets before the next is tried (staged searches only; "
+                        f"default {SKELETON_RUNS})")
     o.add_argument("--keep-run", action="store_true", help="keep every harness run directory for inspection")
     o.set_defaults(fn=_cmd_optimise)
     i = sub.add_parser("install-server", help=f"download the Factorio {harness.REQUIRED_VERSION} headless server")
