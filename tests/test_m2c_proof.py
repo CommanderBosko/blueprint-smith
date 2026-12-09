@@ -175,3 +175,52 @@ def test_a_shorter_unbeaconed_k_under_an_em_plant_passes_in_the_harness():
     o = _lanes(found)
     assert o.produced_rate >= 0.98 * 20
     assert o.lane_rates[0] == pytest.approx(o.lane_rates[1], rel=0.05)
+
+
+@pytest.mark.harness
+def test_row_6_steel_in_stone_furnaces_takes_its_coal_on_the_near_belt():
+    """Plan row 6 (drawing F): iron ore smelted and made into steel in stone furnaces, 5 a row, no beacons, the coal the
+    only near item. 1.03/s crafted for 1/s asked; the sink sees a few lumps less over the window (steel comes 5 plates
+    at a time)."""
+    found = opt.optimise({"item": "steel-plate", "rate": 1, "intermediate": "iron-plate", "product_machine": "stone-furnace",
+                          "intermediate_machine": "stone-furnace"})
+    assert found.winner is not None
+    assert found.winner.spec["plants_per_row"] == 5
+    assert [p.item for p in found.winner.built.ports if p.role == "input"] == ["iron-ore", "coal"]
+    assert not [e for e in found.winner.built.blueprint.entities if e.name == "beacon"]
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    assert "fuel: 16 burner machine(s), none out of fuel" in found.winner.evaluation.verdict.summary
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 1
+    assert o.lane_rates[0] == pytest.approx(o.lane_rates[1], rel=0.05)
+
+
+@pytest.mark.harness
+def test_row_7_steel_in_steel_furnaces_passes_in_the_harness():
+    """Plan row 7: the same block with steel furnaces at 2/s: 2.06/s crafted. A window of 10 craft cycles read 1.95/s
+    for it (10 crafts a furnace), so a furnace line is measured over 30 cycles now (evaluate.FURNACE_WINDOW_CYCLES)."""
+    found = opt.optimise({"item": "steel-plate", "rate": 2, "intermediate": "iron-plate", "product_machine": "steel-furnace",
+                          "intermediate_machine": "steel-furnace"})
+    assert found.winner is not None
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    assert [p.item for p in found.winner.built.ports if p.role == "input"] == ["iron-ore", "coal"]
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 2
+    assert o.lane_rates[0] == pytest.approx(o.lane_rates[1], rel=0.05)
+
+
+@pytest.mark.harness
+def test_row_8_low_density_structure_over_steel_furnaces_takes_its_coal_on_the_far_belt():
+    """Plan row 8 (drawing D): assembler 3 low density structure over a steel furnace that makes the steel, two near
+    items (copper, plastic) and the furnace's coal merged onto the far belt's second lane; K is shorter than P and runs
+    unbeaconed. 2.26/s crafted for 2/s asked."""
+    found = opt.optimise({"item": "low-density-structure", "rate": 2, "intermediate": "steel-plate", "product_machine": A3,
+                          "intermediate_machine": "steel-furnace"})
+    assert found.winner is not None
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    assert [p.item for p in found.winner.built.ports if p.role == "input"] == [
+        "coal", "iron-plate", "copper-plate", "plastic-bar"]
+    assert "fuel: 6 burner machine(s), none out of fuel" in found.winner.evaluation.verdict.summary
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 2
+    assert o.lane_rates[0] == pytest.approx(o.lane_rates[1], rel=0.05)

@@ -3,6 +3,7 @@ ports and beacon counts, the sizing behind its defaults and notes, the optimiser
 circuits) as well as two, the flow check with a mutation per technique, and harness runs of the default red block,
 an under-sized one and the optimiser's pick."""
 import math
+import types
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -209,7 +210,9 @@ def test_poles_stay_within_wire_reach_and_every_plant_has_room(name):
         row = pa.row_layout(n, geo)
         poles = pa.pole_columns(row)
         assert all(b - a <= 9 for a, b in zip(poles, poles[1:])), (n, poles)
-        assert min(pa.room_counts(row, geo)) >= 1, n
+        # a burner K that takes its fuel from the near belt gives a column to that inserter, so a lone K at the west end of
+        # a one-plant row (one usable column) has none left for its long-handed one: the generator refuses that row
+        assert min(pa.room_counts(row, geo)) >= (0 if n == 1 and pa.k_takes_fuel_from_near(geo) else 1), n
 
 
 def test_inserter_maxima_are_what_each_edge_can_hold():
@@ -217,7 +220,9 @@ def test_inserter_maxima_are_what_each_edge_can_hold():
     of a pole's reach and holds 3. The maxima used to say 4 and silently placed 3."""
     assert [pa.room_counts(pa.row_layout(n)) for n in (1, 2, 3, 4)] == [
         (2, 2, 3, 2), (2, 2, 4, 2), (2, 2, 3, 2), (2, 2, 4, 2)]
-    assert pa.room_counts(pa.row_layout(4, pa.Geo(STONE, STONE)), pa.Geo(STONE, STONE)) == (1, 2, 2, 1)
+    # 2x2 furnaces: K's top edge holds 2 columns, one of which goes to its fuel inserter from the near belt
+    assert pa.room_counts(pa.row_layout(4, pa.Geo(STONE, STONE)), pa.Geo(STONE, STONE)) == (1, 2, 1, 1)
+    assert pa.room_counts(pa.row_layout(1, pa.Geo(STONE, STONE)), pa.Geo(STONE, STONE)) == (1, 2, 0, 1)
 
 
 def test_a_count_the_edge_cannot_hold_is_refused_and_no_variant_asks_for_it():
@@ -676,6 +681,45 @@ FRONT_ENDS = {
 ..v...>.
 ........
 """),
+    # Row 8's far merge (the ore and the far-mode coal meet after two columns), and rows 6 and 7's coal as the only
+    # near item. The fuel belt's first row is above the far belt's, so the far-mode picture starts one row higher.
+    "D, far merge: 3x3 over 2x2, two near items and far fuel": (pa.Geo(A3, "steel-furnace"), 2, """
+>v......
+.>S.....
+>^Sv..>.
+...DS>^<
+>>>>Sv.^
+.....DS^
+>>>>>>Sv
+...U.U.v
+...v.D.D
+...v....
+...v....
+...v....
+...v.U.U
+...v.>v<
+...v..v.
+...v..v.
+...v..v.
+...v..v.
+...v..>.
+........
+"""),
+    "F, near fuel: 2x2 furnaces, band-less, coal the only near item": (pa.Geo("stone-furnace", "stone-furnace"), 1, """
+>S......
+.Sv...>.
+..D..>^.
+>>>>S^..
+..U.Sv..
+..v..v..
+..v..v..
+..v..v..
+..v..v..
+..v..v..
+..v..>v.
+..v...>.
+........
+"""),
 }
 
 
@@ -689,7 +733,7 @@ def _front_picture(geo, n_near) -> str:
             grid[(x, y)] = "D" if e.io_type == "input" else "U"
         elif e.name == pa.SPLITTER:
             grid[(x, y)] = grid[(x, y + 1)] = "S"
-    rows = range(pa.FAR_Y, geo.mirror(pa.FAR_Y) + 1)
+    rows = range(pa.FAR_Y - (geo.fuel_mode == "far"), geo.mirror(pa.FAR_Y) + 1)
     return "\n".join("".join(grid.get((x, y), ".") for x in range(pa.PORT_X, 0)) for y in rows)
 
 
@@ -1055,3 +1099,165 @@ def test_a_mixed_row_with_a_missing_hand_off_is_rejected(monkeypatch):
     with pytest.raises(BuildError) as err:
         build(MIXED)
     assert any("has no inserter moving items from intermediate plant to product plant" in p for p in err.value.problems)
+
+
+# --- fuel for burner furnaces (M2c E7) --------------------------------------------------------------------------------
+STONE = "stone-furnace"
+STEELF = "steel-furnace"
+ROW6 = {"type": "plant_array", "item": "steel-plate", "rate": 1, "intermediate": "iron-plate", "product_machine": STONE,
+        "intermediate_machine": STONE}
+ROW8 = {"type": "plant_array", "item": "low-density-structure", "rate": 2, "intermediate": "steel-plate",
+        "product_machine": A3, "intermediate_machine": STEELF}
+
+
+def _top_inserters(raw, pick_y):
+    """The inserters on the top edge that pick up from belt row `pick_y` (NEAR_Y or FAR_Y), by tile."""
+    return sorted(_at(e) for e in raw if e.name in (pa.INSERTER, pa.LONG) and _at(e)[1] == pa.IN_Y
+                  and math.floor(e.pickup_position.y) == pick_y)
+
+
+def test_burner_furnaces_have_a_fuel_mode_by_which_machine_burns():
+    assert [pa.Geo(p, k).fuel_mode for p, k in ((STONE, STONE), (STONE, EF), (A3, STEELF), (A3, A3), (EF, EF))] == [
+        "near", "near", "far", None, None]
+
+
+def test_a_spec_may_name_a_fuel_only_where_something_burns_and_only_a_real_one():
+    with pytest.raises(SpecError, match="'fuel' is for burner machines"):
+        build({**ROW6, "product_machine": EF, "intermediate_machine": EF, "fuel": "coal"})
+    with pytest.raises(SpecError, match="isn't a fuel"):
+        build({**ROW6, "fuel": "iron-plate"})
+    r = build({**ROW6, "fuel": "solid-fuel"})
+    assert "solid-fuel" in [p.item for p in r.ports if p.role == "input"]
+    assert "coal" not in [p.item for p in r.ports]
+
+
+def test_a_burner_over_a_machine_that_takes_beacons_is_refused():
+    """E3's refusal: a burner P takes no beacons, so a block of it has no band for a K that does. Every burner is a 2x2
+    furnace, so the height rule (K no taller than P) turns such a K away first; the refusal is the rule's own, checked
+    here for the day a machine that takes beacons is as small."""
+    pair = types.SimpleNamespace(near=())
+    for burner in (STONE, STEELF):
+        assert "takes no beacons and burns fuel, so a block of it has no beacon band for electric-furnace" in \
+            pa._refusal(pair, burner, EF)
+        assert pa._refusal(pair, burner, STEELF) is None
+    assert pa._refusal(pair, EF, STONE) is None
+    with pytest.raises(SpecError, match="K no taller than P"):
+        build({**ROW6, "intermediate_machine": EF})
+
+
+def test_a_burner_that_would_need_two_near_items_besides_its_fuel_is_refused():
+    """E3's other refusal: the fuel is a near item, and the near belts carry two at most. No vanilla furnace recipe has a
+    second near item, so this is checked on the rule itself."""
+    two = types.SimpleNamespace(near=("a", "b"))
+    assert "can't carry two near items" in pa._refusal(two, STONE, STONE)
+    assert pa._refusal(two, A3, A3) is None
+    assert pa._refusal(types.SimpleNamespace(near=("a",)), STONE, STONE) is None
+
+
+def test_near_fuel_rides_its_own_belt_and_the_furnaces_take_it_through_an_ordinary_inserter():
+    """Rows 6 and 7 (drawing F): the fuel is the only near item. Each furnace P takes it with one inserter, and each
+    furnace K with one beside its long-handed one (ore from the far belt)."""
+    raw, notes, ports = pa.plant_array(ROW6)
+    assert [(p.item, p.tile) for p in ports if p.role == "input"] == [("iron-ore", (-8, -3)), ("coal", (-8, 0))]
+    coal = [p for p in ports if p.item == "coal"][0]
+    assert coal.rate == pytest.approx(0.36)  # 16 stone furnaces at 90 kW each, 4 MJ a piece
+    near = _top_inserters(raw, pa.NEAR_Y)
+    far = _top_inserters(raw, pa.FAR_Y)
+    ks = sorted(_at(e) for e in raw if e.name == STONE and e.tags["bps_role"] == "intermediate" and _at(e)[1] == 0)
+    ps = sorted(_at(e) for e in raw if e.name == STONE and e.tags["bps_role"] == "product" and _at(e)[1] == 0)
+    assert len(far) == len(ks) == 3 and len(near) == len(ps) + len(ks) == 8
+    assert all(any(k[0] <= x < k[0] + 2 for x in (n[0] for n in near)) for k in ks)  # a fuel inserter on every K
+    assert all(any(p[0] <= n[0] < p[0] + 2 for n in near) for p in ps)
+    assert "coal on the near belt, 0.360/s with every burner working" in notes
+    assert not [n for n in notes if n.startswith("near belt") or "WARNING" in n]
+
+
+def test_far_fuel_shares_the_far_belt_and_no_inserter_takes_it_from_the_near_belt_for_k():
+    """Row 8 (drawing D): only K burns, so its coal rides the far belt's second lane. K's inserters are all long-handed."""
+    raw, notes, ports = pa.plant_array(ROW8)
+    assert [(p.item, p.tile) for p in ports if p.role == "input"][:2] == [("coal", (-8, -4)), ("iron-plate", (-8, -2))]
+    assert pa.k_takes_fuel_from_near(pa.Geo(A3, STEELF)) is False
+    ks = [e for e in raw if e.name == STEELF]
+    assert ks and all(e.tags["bps_role"] == "intermediate" for e in ks)
+    near_feeders = [(_at(e)) for e in raw if e.name == pa.INSERTER and _at(e)[1] == pa.IN_Y]
+    assert not [x for x, y in near_feeders if any(_at(k)[0] <= x < _at(k)[0] + 2 for k in ks)]
+    assert "coal on the far belt's second lane, 0.135/s with every burner working" in notes
+
+
+def test_every_input_gets_a_label_and_the_fuel_input_is_one_of_them():
+    for spec, n in ((ROW6, 2), (ROW8, 4)):
+        r = build(spec)
+        panels = [e for e in r.blueprint.entities if e.name == "display-panel"]
+        assert len(panels) == n == len([p for p in r.ports if p.role == "input"])
+
+
+@pytest.mark.parametrize("mutate, message", [
+    # T8's twin for the far merge: the merge tile gone, so neither belt has anything to side-load
+    (_drop((-7, -3)), "no belt at (-7, -3) flowing east for the far item and the fuel to side-load"),
+    # the fuel no longer comes down into the merge from the north, so it can't take the north lane
+    (_turn((-7, -4), E), "no belt at (-7, -4) bringing the fuel south into the far merge: each needs its own lane"),
+    # the far item no longer comes up from the south
+    (_turn((-7, -2), E), "no belt at (-7, -2) bringing the far item north into the far merge: each needs its own lane"),
+    # a belt behind the merge tile would turn the side-loads into a straight run that fills one lane
+    (_add(pa.BELT, (-8, -3), E), "the array needs its far input at (-8, -2), its fuel input at (-8, -4) and 2 near input(s)"),
+    (_drop((-8, -4)), "the array needs its far input at (-8, -2), its fuel input at (-8, -4) and 2 near input(s)"),
+])
+def test_a_broken_far_merge_is_rejected(monkeypatch, mutate, message):
+    _mutated(monkeypatch, mutate)
+    with pytest.raises(BuildError) as err:
+        build(ROW8)
+    assert any(message in p for p in err.value.problems), err.value.problems
+
+
+def _drop_inserter(tile):
+    return lambda es: es.__setitem__(slice(None), [e for e in es if not (e.name == pa.INSERTER and _at(e) == tile)])
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (_drop_inserter((4, -1)), "stone-furnace at (4.0, 1.0) has no inserter moving items from near belt to intermediate plant"),
+    (_drop_inserter((1, -1)), "stone-furnace at (1.0, 1.0) has no inserter moving items from near belt to product plant"),
+    # a long-handed inserter on K's fuel tile would pick from the far belt, which carries ore
+    (_swap((4, -1), pa.LONG), "stone-furnace at (4.0, 1.0) has no inserter moving items from near belt to intermediate plant"),
+    (_turn((4, -1), S, name=pa.INSERTER), "stack-inserter at (4.5, -0.5) moves items from intermediate plant to near belt"),
+    (_drop((-3, 0)), "near input 1 at (-8, 0): nothing at (-3, 0) to take the items from (-4, 0)"),
+])
+def test_a_burner_that_cannot_get_its_fuel_is_rejected(monkeypatch, mutate, message):
+    _mutated(monkeypatch, mutate)
+    with pytest.raises(BuildError) as err:
+        build(ROW6)
+    assert any(message in p for p in err.value.problems), err.value.problems
+
+
+def test_a_long_handed_drop_on_the_far_edge_of_a_2x2_furnace_counts_as_a_hit():
+    """A long-handed inserter drops 1.7 tiles in, exactly where a 2x2 furnace's collision box ends; float error decided
+    whether it hit. One tile further out is still a miss."""
+    from draftsman.blueprintable import Blueprint
+
+    def wiring(furnace_y):
+        bp = Blueprint()
+        bp.entities.append("turbo-transport-belt", tile_position=(0, -3), direction=Direction.EAST)
+        bp.entities.append(pa.LONG, tile_position=(0, -1), direction=Direction.NORTH)
+        bp.entities.append(STONE, tile_position=(0, furnace_y))
+        return checks.inserter_wiring(bp)
+    assert wiring(0) == []
+    assert any("has nothing at its drop position" in p for p in wiring(2))
+
+
+def test_a_furnace_line_is_measured_over_30_cycles_and_an_assembler_line_over_the_minimum():
+    """Furnaces craft in step, so their output comes in bursts and a short window misreads it (plan row 7 read 1.95/s
+    for a steady 2.06/s over 10 cycles). An assembler line keeps the window it had: a longer one only shows a block that
+    makes slightly more than its output belt carries backing up on the belt."""
+    from blueprint_smith.evaluate import FURNACE_WINDOW_CYCLES, TICKS, timing
+    furnace = build(ROW6)
+    assert timing(furnace.blueprint, furnace.ports)[1] == FURNACE_WINDOW_CYCLES * 16 * TICKS  # stone furnaces, 16 s a steel
+    science = build({**SCI, "plants_per_row": 8, "intermediate": "iron-gear-wheel", "far_inserters": 2})
+    assert timing(science.blueprint, science.ports) == (2 * 60 * TICKS, 60 * TICKS)
+
+
+def test_a_single_burner_pair_per_row_has_no_room_for_k_to_take_both_ore_and_fuel():
+    """A lone K at the west end of a one-plant row has one usable column: its long-handed inserter or its fuel
+    inserter, not both. The spec is refused, and no variant offers it."""
+    with pytest.raises(SpecError, match="no room on the plants' edges for 'far_inserters'"):
+        build({**ROW6, "plants_per_row": 1})
+    assert 1 not in {v["plants_per_row"] for v in pa.variants({"item": "steel-plate", "rate": 1, "intermediate": "iron-plate",
+                                                              "product_machine": STONE, "intermediate_machine": STONE})}

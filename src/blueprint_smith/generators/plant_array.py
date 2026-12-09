@@ -53,7 +53,7 @@ from draftsman.constants import Direction
 from draftsman.data import entities, items, recipes
 from draftsman.entity import new_entity
 
-from .. import effects, machines, ratios, scope
+from .. import checks, effects, machines, ratios, scope
 from ..errors import SpecError
 from . import Port, Skeleton, Tuning, register
 from .beaconed import BEACON, BELT, INSERTER, LANE, MARGIN, PLANT, SPEED, STACK, Link, count, modules
@@ -67,7 +67,9 @@ INTERMEDIATES = {"advanced-circuit": "copper-cable", "electronic-circuit": "copp
 # the machines this stage builds arrays from, in the order a spec that names none prefers: they take modules and
 # beacons, and craft by recipe. P and K must be the same size (mixed rows come with E6); furnaces, burners and the
 # foundry come later
-BUILT = (PLANT, "assembling-machine-3", "assembling-machine-2", "assembling-machine-1", "electric-furnace", "foundry")
+BUILT = (PLANT, "assembling-machine-3", "assembling-machine-2", "assembling-machine-1", "electric-furnace", "foundry",
+         "stone-furnace", "steel-furnace")  # the burners last: a spec that names none never gets one
+FUEL = "coal"  # a burner's default fuel (the spec key `fuel`)
 # a plant's tags, for the generator's own checks: furnaces carry no recipe (F13), so what a machine is can't be read
 # from its prototype. The pipeline drops them from the string (pipeline.GENERATOR_TAG)
 ROLE, RECIPE_TAG = "bps_role", "bps_recipe"
@@ -132,6 +134,15 @@ class Geo:
     def east_ok(self) -> bool:
         """Whether the east beacon (beside the row's last plant, always a P) can reach anything."""
         return machines.info(self.product).takes_beacons
+
+    @property
+    def fuel_mode(self) -> str | None:
+        """How fuel reaches the burners: "near" when P burns (fuel is one more near item, and a burner K takes it from
+        the near belt too), "far" when only K does (fuel takes the far belt's second lane, merged before its splitter), None
+        when nothing burns. A burner P can't use far mode: its long-handed inserters would deliver the far item too."""
+        if machines.info(self.product).burner:
+            return "near"
+        return "far" if machines.info(self.intermediate).burner else None
 
     @property
     def band_y(self) -> int:  # the beacon band's top row
@@ -270,15 +281,16 @@ def inserter_columns(left: int, poles: list[int], width: int = GEO.wp) -> list[i
     return [x for x in range(left, left + width) if x in powered and x not in poles]
 
 
-def room_counts(row: Row, geo: Geo = GEO, near_items: bool = True) -> tuple[int, ...]:
+def room_counts(row: Row, geo: Geo = GEO, near_belt: bool = True) -> tuple[int, ...]:
     """`geo.most`, held to what each plant's edge can really take in this row: a pole takes a tile, and in an odd row
     the lone K at the west end (or the one at its tail) sits partly out of a pole's reach, so it holds one fewer
-    long-handed inserter than the K between two poles. With no near items there are no near inserters."""
+    long-handed inserter than the K between two poles. With no near belt there are no near inserters, and a burner K
+    that takes its fuel from the near belt gives one of its columns to that inserter."""
     poles = pole_columns(row, geo)
     near = min(len(inserter_columns(p, poles, geo.wp)) for p in row.products)
-    far = min(len(inserter_columns(k, poles, geo.wk)) for k in row.intermediates)
+    far = min(len(inserter_columns(k, poles, geo.wk)) for k in row.intermediates) - k_takes_fuel_from_near(geo)
     most = list(geo.most)
-    most[0], most[2], most[3] = min(most[0], near) if near_items else 0, min(most[2], far), min(most[3], near)
+    most[0], most[2], most[3] = min(most[0], near) if near_belt else 0, max(0, min(most[2], far)), min(most[3], near)
     if reset_after(row, geo):  # the lane reset needs room beside the output inserters (T12)
         most[3] = max((k for k in range(1, most[3] + 1) if output_plan(row, poles, k, geo)[1] is not None), default=0)
     return tuple(most)
@@ -341,7 +353,32 @@ def _recipe(pair: scope.Pair) -> Recipe:
     return Recipe(pair.product, pair.intermediate, pair.near, pair.far, pair.intermediate_recipe)
 
 
-def _geos(pair: scope.Pair, product_machine=None, intermediate_machine=None) -> list[Geo]:
+def near_items(recipe: Recipe, geo: Geo, fuel: str | None) -> tuple[str, ...]:
+    """The items on the near belts, in order: the product's other ingredients, then a burner P's fuel."""
+    return recipe.near + ((fuel,) if geo.fuel_mode == "near" and fuel else ())
+
+
+def has_near(recipe: Recipe, geo: Geo) -> bool:
+    return bool(recipe.near) or geo.fuel_mode == "near"
+
+
+def k_takes_fuel_from_near(geo: Geo) -> bool:
+    """A burner K beside a burner P takes its fuel from the near belt, with an ordinary inserter on its top edge."""
+    return geo.fuel_mode == "near" and machines.info(geo.intermediate).burner
+
+
+def _refusal(pair: scope.Pair, p: str, k: str) -> str | None:
+    """Why the pair P over K can't be built with this recipe, from E3's approved refusals (docs/m2c-frontend-preview.md),
+    or None."""
+    ip, ik = machines.info(p), machines.info(k)
+    if ip.burner and ik.takes_beacons:
+        return f"{p} takes no beacons and burns fuel, so a block of it has no beacon band for {k}"
+    if ip.burner and len(pair.near) == 2:
+        return f"{p} takes its fuel from the near belt, which can't carry two near items as well"
+    return None
+
+
+def _geos(pair: scope.Pair, product_machine=None, intermediate_machine=None, why: list[str] | None = None) -> list[Geo]:
     """The machine pairs `pair` can be built with, in `BUILT`'s order, narrowed to the machines a request names: both
     craft their recipe, K is no taller than P (a taller K would run into the output rows; a shorter one is top-aligned
     and runs unbeaconed past one row, plan finding 11), and two near items need plants at least 3 tall."""
@@ -354,6 +391,10 @@ def _geos(pair: scope.Pair, product_machine=None, intermediate_machine=None) -> 
                 continue
             ip, ik = machines.info(p), machines.info(k)
             if ik.height > ip.height:
+                continue
+            if refused := _refusal(pair, p, k):
+                if why is not None:
+                    why.append(refused)
                 continue
             if len(pair.near) == 2 and ip.height < 3:  # the front end for two near items needs plants 3 tall or more
                 continue
@@ -379,16 +420,17 @@ def _pairs(item, intermediate=None) -> list[scope.Pair]:
 
 def _choose(item, intermediate=None, product_machine=None, intermediate_machine=None) -> tuple[scope.Pair, Geo]:
     """The pair and machines a spec builds: the first buildable pair with a machine pair, and that pair's first."""
-    tried = []
+    tried, why = [], []
     for pair in _pairs(item, intermediate):
-        geos = _geos(pair, product_machine, intermediate_machine)
+        geos = _geos(pair, product_machine, intermediate_machine, why)
         if geos:
             return pair, geos[0]
         tried.append(pair.intermediate)
     named = ", ".join(f"{k}={v!r}" for k, v in (("product_machine", product_machine),
                                                  ("intermediate_machine", intermediate_machine)) if v)
     raise SpecError(f"no machines in {', '.join(BUILT)} build {item!r} from {', '.join(tried)}"
-                    + (f" with {named}" if named else "") + " (P and K must be able to craft, and K no taller than P)")
+                    + (f" with {named}" if named else "") + " (P and K must be able to craft, and K no taller than P)"
+                    + ("; refused: " + "; ".join(dict.fromkeys(why)) if why else ""))
 
 
 def recipe_for(item, intermediate=None) -> Recipe:
@@ -500,7 +542,7 @@ def _layouts(rate: float, quality: str, recipe: Recipe, geo: Geo = GEO):
     for n in range(1, 9):
         row = row_layout(n, geo)
         for east in (False, True) if geo.east_ok else (False,):
-            s = sizing(rate, quality, recipe, row, east, *room_counts(row, geo, bool(recipe.near)), geo=geo)  # as many as fit: the plants decide
+            s = sizing(rate, quality, recipe, row, east, *room_counts(row, geo, has_near(recipe, geo)), geo=geo)  # as many as fit: the plants decide
             if s.bound >= MARGIN * rate - 1e-9 and not blocks(rate, s):
                 yield n, east
 
@@ -521,6 +563,8 @@ def _spec(request: dict, pair: scope.Pair, geo: Geo, n: int, east: bool, counts:
         default_geo = _choose(request["item"], pair.intermediate)[1]
     if geo != default_geo:
         spec["product_machine"], spec["intermediate_machine"] = geo.product, geo.intermediate
+    if "fuel" in request and geo.fuel_mode:
+        spec["fuel"] = request["fuel"]
     return spec
 
 
@@ -550,7 +594,7 @@ def skeletons(request: dict) -> list[Skeleton]:
             for n, east in layouts:
                 if n in smallest:
                     row = row_layout(n, geo)
-                    most = room_counts(row, geo, bool(recipe.near))
+                    most = room_counts(row, geo, has_near(recipe, geo))
                     bound = sizing(rate, quality, recipe, row, east, *most, geo=geo).bound
                     out.append(Skeleton(_spec(request, pair, geo, n, east, most), bound))
     return out
@@ -561,7 +605,7 @@ def expand(skeleton: Skeleton) -> list[Tuning]:
     spec = skeleton.spec
     p = _parse(spec)
     out = []
-    most = room_counts(p.row, p.geo, bool(p.recipe.near))
+    most = room_counts(p.row, p.geo, has_near(p.recipe, p.geo))
     for counts in itertools.product(*(range(1, high + 1) if high else (0,) for high in most)):
         if sizing(p.rate, p.quality, p.recipe, p.row, p.east, *counts, geo=p.geo).bound >= MARGIN * p.rate - 1e-9:
             out.append(Tuning({**spec, **{k: c for k, c in zip(COUNT_KEYS, counts) if c}}, counts))
@@ -586,6 +630,21 @@ class Parsed:
     n: int
     east: bool
     row: Row
+    fuel: str | None = None  # what the burners burn: None when nothing does
+
+
+def _fuel(spec: dict, geo: Geo, quality: str) -> str | None:
+    """The fuel a spec's burners burn (coal unless the spec says), or None when neither machine burns; SpecError for a
+    fuel a burner can't take, or fuel asked for where nothing burns."""
+    burners = [m for m in (geo.product, geo.intermediate) if machines.info(m).burner]
+    if not burners:
+        if "fuel" in spec:
+            raise SpecError(f"'fuel' is for burner machines, and neither {geo.product} nor {geo.intermediate} burns fuel")
+        return None
+    fuel = spec.get("fuel", FUEL)
+    for m in burners:
+        machines.fuel_power(m, quality, fuel)  # SpecError: not a fuel, or this machine can't burn it
+    return fuel
 
 
 def _parse(spec: dict) -> Parsed:
@@ -606,13 +665,14 @@ def _parse(spec: dict) -> Parsed:
         raise SpecError(f"'east_beacon' must be true or false, got {east!r}")
     if east and not geo.east_ok:
         raise SpecError(f"'east_beacon' needs a product plant that takes beacons, and {geo.product} doesn't")
-    return Parsed(pair, recipe, geo, rate, quality, n, east, row_layout(n, geo))
+    return Parsed(pair, recipe, geo, rate, quality, n, east, row_layout(n, geo), _fuel(spec, geo, quality))
 
 
 # -- check_flow ----------------------------------------------------------------------------------------------------
 
 FLOWS = {("near belt", "product plant"), ("far belt", "intermediate plant"),
          ("intermediate plant", "product plant"), ("product plant", "output belt")}
+FUEL_FLOW = ("near belt", "intermediate plant")  # allowed only where a burner K takes its fuel from the near belt
 
 
 def _belt_role(x: int, y: int, g: Geo) -> str | None:
@@ -655,8 +715,8 @@ def _near_count(product: str, middle: str) -> int:
     return sum(1 for i in recipes.raw[product]["ingredients"] if i["name"] not in made)
 
 
-def _role(bp, pos, g: Geo) -> str | None:
-    for e in bp.find_entities_filtered(position=tuple(pos)):
+def _role(bp, pos, g: Geo, inserter) -> str | None:
+    for e in checks.entities_at(bp, inserter, pos):
         kind = e.prototype.get("type")
         if _tag(e, ROLE):
             return f"{_tag(e, ROLE)} plant"
@@ -741,13 +801,17 @@ def _front_end_problems(bp, g: Geo, near: int) -> list[str]:
         return sinks, path, None
 
     starts = sorted(at for at, c in cells.items() if at[0] == PORT_X and c[0] == "belt")
-    if [y for _, y in starts][:1] != [FAR_Y] or len(starts) != near + 1:
-        return [f"the array needs its far input at {(PORT_X, FAR_Y)} and {near} near input(s) at x={PORT_X}, got "
-                f"{[at for at in starts]}"]
+    merge = g.fuel_mode == "far"  # the fuel comes in above the far item and joins it before the far splitter
+    heads = [FAR_Y - 1, FAR_Y + 1] if merge else [FAR_Y]
+    if [y for _, y in starts][:len(heads)] != heads or len(starts) != near + len(heads):
+        return [f"the array needs its far input at {(PORT_X, heads[-1])}"
+                + (f", its fuel input at {(PORT_X, heads[0])}" if merge else "")
+                + f" and {near} near input(s) at x={PORT_X}, got {[at for at in starts]}"]
     problems = []
     for i, start in enumerate(starts):
-        name = "the far input" if i == 0 else f"near input {i}"
-        want = {("far belt", "A"), ("far belt", "B")} if i == 0 else {("near belt", "A"), ("near belt", "B")}
+        far_side = i < len(heads)
+        name = ("the fuel input" if merge and i == 0 else "the far input") if far_side else f"near input {i - len(heads) + 1}"
+        want = {("far belt", "A"), ("far belt", "B")} if far_side else {("near belt", "A"), ("near belt", "B")}
         sinks, path, trouble = trace(start)
         if trouble:
             problems.append(f"{name} at {start}: {trouble}")
@@ -755,13 +819,27 @@ def _front_end_problems(bp, g: Geo, near: int) -> list[str]:
             reached = ", ".join(sorted(f"row {row}'s {role}" for role, row in sinks)) or "nothing"
             problems.append(f"{name} at {start} must reach both rows' {'far' if i == 0 else 'near'} belts, got "
                             f"{reached}")
-        elif i:
-            side = M_X - 1 if i == 1 else M_X + 1
+        elif not far_side:
+            j = i - len(heads) + 1  # which near item
+            side = M_X - 1 if j == 1 else M_X + 1
             for y in (IN_Y, g.m_b_y):
                 if (side, y) not in path:
                     problems.append(f"{name} at {start} must side-load row {'A' if y == IN_Y else 'B'}'s riser from "
-                                    f"the {'west' if i == 1 else 'east'} (via {(side, y)}): each near item needs its "
+                                    f"the {'west' if j == 1 else 'east'} (via {(side, y)}): each near item needs its "
                                     f"own lane (F3)")
+    if merge:  # the far item and the fuel take a lane each: side-loads from opposite sides of a belt with nothing behind
+        mid = (PORT_X + 1, FAR_Y)
+        c = cells.get(mid)
+        if c is None or c[0] != "belt" or c[1] != EAST:
+            problems.append(f"no belt at {mid} flowing east for the far item and the fuel to side-load")
+        if (PORT_X, FAR_Y) in cells:
+            problems.append(f"a belt at {(PORT_X, FAR_Y)} feeds the far merge from behind, so one item would cover both "
+                            f"lanes")
+        for dy, facing, what in ((-1, SOUTH, "the fuel"), (1, NORTH, "the far item")):
+            f = cells.get((PORT_X + 1, FAR_Y + dy))
+            if f is None or f[0] != "belt" or f[1] != facing:
+                problems.append(f"no belt at {(PORT_X + 1, FAR_Y + dy)} bringing {what} {facing.name.lower()} into the "
+                                f"far merge: each needs its own lane")
     return problems
 
 
@@ -781,21 +859,22 @@ def check_flow(bp) -> list[str]:
     belts = {(e.tile_position.x, e.tile_position.y): e for e in bp.entities
              if e.prototype.get("type") == "transport-belt"}
     merge_x = max((x for (x, y) in belts if y == g.out_b_y), default=None) if g.banded else None
-    near = _near_count(product, middle)
+    near = _near_count(product, middle) + (g.fuel_mode == "near")  # a burner P's fuel rides its own near belt
+    flows = FLOWS | ({FUEL_FLOW} if k_takes_fuel_from_near(g) else set())
     for e in bp.entities:
         kind = e.prototype.get("type")
         if _tag(e, ROLE):
             plants[(e.tile_position.x, e.tile_position.y)] = e
         elif kind == "inserter":
             picks, drops = e.pickup_position, e.drop_position
-            move = (_role(bp, picks, g), _role(bp, drops, g))
-            if move not in FLOWS:
+            move = (_role(bp, picks, g, e), _role(bp, drops, g, e))
+            if move not in flows:
                 problems.append(f"{_where(e)} moves items from {move[0] or 'nothing'} to {move[1] or 'nothing'}")
                 continue
             for end, pos in (("in", drops), ("out", picks)):
                 plant_role = move[1] if end == "in" else move[0]
                 if plant_role.endswith("plant"):
-                    target = bp.find_entities_filtered(position=tuple(pos))[0]
+                    target = checks.entities_at(bp, e, pos)[0]
                     moves.setdefault((target.tile_position.x, target.tile_position.y), set()).add((end, move))
         elif kind == "transport-belt":
             at = (e.tile_position.x, e.tile_position.y)
@@ -812,6 +891,8 @@ def check_flow(bp) -> list[str]:
                               ("out", ("intermediate plant", "product plant"))}}
     if not near:
         needs["product"].discard(("in", ("near belt", "product plant")))
+    if k_takes_fuel_from_near(g):  # a burner K beside a burner P takes its fuel from the near belt too
+        needs["intermediate"].add(("in", ("near belt", "intermediate plant")))
     for at, e in sorted(plants.items()):
         for end, (a, b) in sorted(needs.get(_tag(e, ROLE), set()) - moves.get(at, set())):
             problems.append(f"{_where(e)} has no inserter moving items from {a} to {b}")
@@ -882,8 +963,8 @@ def check_flow(bp) -> list[str]:
 # -- the generator -------------------------------------------------------------------------------------------------
 
 # -- the west front end ---------------------------------------------------------------------------------------------
-# docs/m2c-frontend-preview.md draws every case (approved 2026-12-09); built so far are A (one near item), B (none), C
-# (two, at any plant height) and E (band-less), but not yet the far-mode fuel merge (D).
+# docs/m2c-frontend-preview.md draws every case (approved 2026-12-09), and each is built: A (one near item), B (none), C
+# (two, at any plant height), D (far-mode fuel merge), E (band-less) and F (fuel as the only near item).
 
 def _tight(geo: Geo, n_near: int) -> bool:
     """Whether the front end takes its tight shape (drawing C): two near items beside plants 3 tall. There the
@@ -898,8 +979,18 @@ def front_rows(geo: Geo, n_near: int) -> tuple[int, int]:
     return 0, (2 if _tight(geo, n_near) else 3)
 
 
+def far_fx(geo: Geo) -> int:
+    """The column row B's far branch comes down, and where row A's far belt starts: one east of its usual place when
+    the far merge (drawing D) takes the first two columns."""
+    return PORT_X + 2 + (geo.fuel_mode == "far")
+
+
 def front_end(geo: Geo, n_near: int) -> list:
     """The belts, undergrounds and splitters west of the plants, for none, one or two near items.
+
+    With far-mode fuel (drawing D) the far item and the fuel side-load one belt from opposite sides before the far
+    splitter, the way two near items meet at M: the far item from the south, the fuel from the north, so each takes a
+    lane. The splitter and everything after it move one column east.
 
     With none (drawing B) the far item splits at the top and row B's branch comes straight down. Without a band
     (drawing E) the near items' belts run straight down to row B instead of tunnelling under the band's west beacon.
@@ -926,10 +1017,22 @@ def front_end(geo: Geo, n_near: int) -> list:
     def splitter(x, y):  # facing east, covers y and y + 1
         out.append(new_entity(SPLITTER, tile_position=(x, y), direction=EAST))
 
-    fx = PORT_X + 2
-    if not n_near:  # the far item alone: split at the top, row B's branch straight down to its far belt
-        belt(PORT_X, FAR_Y, EAST)
-        splitter(PORT_X + 1, FAR_Y)
+    fx = far_fx(geo)
+
+    def far_head():  # where the far item enters and splits (with the fuel merged in first, in far mode)
+        if geo.fuel_mode == "far":  # the far merge: far item up from the south, fuel down from the north, one lane each
+            belt(PORT_X, FAR_Y + 1, EAST)
+            belt(PORT_X + 1, FAR_Y + 1, NORTH)
+            belt(PORT_X, FAR_Y - 1, EAST)
+            belt(PORT_X + 1, FAR_Y - 1, SOUTH)
+            belt(PORT_X + 1, FAR_Y, EAST)
+            splitter(PORT_X + 2, FAR_Y)
+        else:
+            belt(PORT_X, FAR_Y, EAST)
+            splitter(PORT_X + 1, FAR_Y)
+
+    if not n_near:  # the far item alone: row B's branch comes straight down to its far belt
+        far_head()
         for y in range(FAR_Y + 1, geo.mirror(FAR_Y)):
             belt(fx, y, SOUTH)
         return out
@@ -940,8 +1043,7 @@ def front_end(geo: Geo, n_near: int) -> list:
         belt(M_X, y, SOUTH)
     belt(M_X, NEAR_Y, EAST, both=True)
     # the far item: split at the top; row B's branch hops under the near items' belts in one go
-    belt(PORT_X, FAR_Y, EAST)
-    splitter(PORT_X + 1, FAR_Y)
+    far_head()
     hop_out = (p_y if two else g_y) + 1
     belt(fx, FAR_Y + 1, SOUTH)
     underground(fx, g_y - 1, SOUTH, "input")
@@ -995,18 +1097,22 @@ def _room(left: int, width: int, poles: list[int], need: int, what: str) -> list
 
 @register("plant_array", checks=(check_flow,), variants=variants, research="all", skeletons=skeletons, expand=expand)
 def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
-    p = _parse(spec)
-    recipe, geo, rate, quality, east, row = p.recipe, p.geo, p.rate, p.quality, p.east, p.row
+    parsed = _parse(spec)
+    recipe, geo, rate, quality, east, row = parsed.recipe, parsed.geo, parsed.rate, parsed.quality, parsed.east, parsed.row
+    fuel = parsed.fuel
 
     # each link's default: the fewest inserters that carry its demand with the harness's margin, by `sizing`
-    most = room_counts(row, geo, bool(recipe.near))
+    most = room_counts(row, geo, has_near(recipe, geo))
     picked = list(most)
     for i, ((key, _), high) in enumerate(zip(geo.counts, most)):
-        if key == COUNT_KEYS[0] and not recipe.near:  # no near items, so no near inserters
+        if key == COUNT_KEYS[0] and not has_near(recipe, geo):  # no near belt, so no near inserters
             if key in spec:
                 raise SpecError(f"{key!r} is for near items, and {recipe.product} has none")
             picked[i] = 0
             continue
+        if not high:
+            raise SpecError(f"no room on the plants' edges for {key!r} ({geo.product} over {geo.intermediate}, "
+                            f"{parsed.n} a row): try another plants_per_row")
         for k in range(1, high + 1):
             link = sizing(rate, quality, recipe, row, east, *picked[:i], k, *picked[i + 1:], geo=geo).links[i]
             if link.carries * MARGIN >= link.demand - 1e-9:
@@ -1059,9 +1165,12 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
         near_xs += cols[:n_near]
     out_cols, rx = output_plan(row, poles, n_out, geo)
     out_xs = [x for p in row.products for x in out_cols[p]]
+    fuel_xs = []  # a burner K beside a burner P takes its fuel from the near belt, on the column after its long ones
     for k in row.intermediates:
-        far_xs += _room(k, geo.wk, poles, n_far, "an intermediate plant")[:n_far]
-    for x in near_xs:
+        cols = _room(k, geo.wk, poles, n_far + k_takes_fuel_from_near(geo), "an intermediate plant")
+        far_xs += cols[:n_far]
+        fuel_xs += cols[n_far:n_far + 1] if k_takes_fuel_from_near(geo) else []
+    for x in near_xs + fuel_xs:
         add(INSERTER, x, IN_Y, direction=NORTH, quality=quality)
     for x in far_xs:
         add(LONG, x, IN_Y, direction=NORTH, quality=quality)
@@ -1073,9 +1182,9 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
 
     # row belts: each starts where the front end hands over and ends at its last inserter (no idle belt, T5)
     merge_x = max(row.end + 3, band(row, geo)[-1] + BEACON_SIZE) if geo.banded else max(out_xs)
-    for x in range(PORT_X + 2, max(far_xs) + 1):
+    for x in range(far_fx(geo), max(far_xs) + 1):
         belt(x, FAR_Y, EAST, both=True)
-    for x in range(M_X + 1, max(near_xs) + 1) if near_xs else ():
+    for x in range(M_X + 1, max(near_xs + fuel_xs) + 1) if near_xs else ():
         belt(x, NEAR_Y, EAST, both=True)
     # the lane reset (T12, the user's, 2026-10-12): halfway along each output belt a splitter sends the far lane's
     # items out its near-side half, which turns back and side-loads them onto the near lane, so the far lane is
@@ -1100,18 +1209,30 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
             belt(merge_x, y, NORTH)
         belt(merge_x, geo.merge_y, EAST)
 
-    out += front_end(geo, len(recipe.near))
-    g_y, p_y = front_rows(geo, len(recipe.near))
+    belts = near_items(recipe, geo, fuel)  # on the near belts, first to last
+    out += front_end(geo, len(belts))
+    g_y, p_y = front_rows(geo, len(belts))
 
-    notes = _notes(rate, recipe, row, east, s, quality, geo)
+    notes = _notes(rate, recipe, row, east, s, quality, geo, fuel)
     near_rates, far_rate = block_inputs(rate, quality, recipe, geo)
+    fuel_rate = fuel_demand(row, geo, quality, fuel) if fuel else 0.0
+    far_y = FAR_Y + 1 if geo.fuel_mode == "far" else FAR_Y  # the far merge puts the fuel above the far item
     ports = [
-        Port("input", recipe.far, BELT, (PORT_X, FAR_Y), int(EAST), far_rate, _stack(recipe.far)),
+        *([Port("input", fuel, BELT, (PORT_X, FAR_Y - 1), int(EAST), fuel_rate, _stack(fuel))]
+          if geo.fuel_mode == "far" else []),
+        Port("input", recipe.far, BELT, (PORT_X, far_y), int(EAST), far_rate, _stack(recipe.far)),
         *(Port("input", item, BELT, (PORT_X, y), int(EAST), r, _stack(item))
-          for item, y, r in zip(recipe.near, (g_y, p_y), near_rates)),
+          for item, y, r in zip(belts, (g_y, p_y), near_rates + ((fuel_rate,) if geo.fuel_mode == "near" else ()))),
         Port("output", recipe.product, BELT, (merge_x, geo.merge_y), int(EAST), float(rate), _stack(recipe.product)),
     ]
     return out, notes, ports
+
+
+def fuel_demand(row: Row, geo: Geo, quality: str, fuel: str) -> float:
+    """Items/s of `fuel` the whole block burns when every burner works: both rows' plants of each burner kind."""
+    return 2 * sum(len(plants) * machines.fuel_rate(m, quality, fuel)
+                   for plants, m in ((row.products, geo.product), (row.intermediates, geo.intermediate))
+                   if machines.info(m).burner)
 
 
 def block_inputs(rate: float, quality: str, recipe: Recipe, geo: Geo = GEO) -> tuple[tuple[float, ...], float]:
@@ -1136,7 +1257,7 @@ def _flip(d):
     return {NORTH: SOUTH, SOUTH: NORTH}.get(d, d)
 
 
-def _notes(rate, recipe, row, east, s: Sizing, quality, geo: Geo = GEO) -> list[str]:
+def _notes(rate, recipe, row, east, s: Sizing, quality, geo: Geo = GEO, fuel: str | None = None) -> list[str]:
     p_beacons, _ = beacon_counts(row, east, geo)
     cable = {k: m.products[recipe.intermediate] for k, m in s.intermediates.items()}
     notes = [
@@ -1147,6 +1268,9 @@ def _notes(rate, recipe, row, east, s: Sizing, quality, geo: Geo = GEO) -> list[
         + f"; each row can make {s.capacity:.2f}/s and delivers {s.row:.2f}/s ({rate / 2:g}/s wanted)",
         f"{recipe.intermediate} plants make at least {min(cable.values()):.2f}/s each",
     ]
+    if fuel:
+        where = "the near belt" if geo.fuel_mode == "near" else "the far belt's second lane"
+        notes.append(f"{fuel} on {where}, {fuel_demand(row, geo, quality, fuel):.3f}/s with every burner working")
     if 2 * s.row < rate - 1e-9:
         notes.append(f"WARNING: the block delivers {2 * s.row:.2f}/s, under the {rate:g}/s target")
     if blocks(rate, s):
@@ -1154,6 +1278,8 @@ def _notes(rate, recipe, row, east, s: Sizing, quality, geo: Geo = GEO) -> list[
                      f"would sit blocked on output past the machine bar ({BLOCKED_MAX:.0%})")
     for link in s.links:
         if not link.inserters and not link.demand:  # no near items: nothing to carry
+            continue
+        if link.name.startswith("near belt") and not recipe.near:  # the near belt carries only fuel
             continue
         kind = "long-handed" if link.name.startswith("far") else "stack"
         notes.append(f"{link.name}: {link.inserters} {kind} inserter(s) carry {link.carries:.2f}/s for "

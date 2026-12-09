@@ -15,9 +15,28 @@ def inserter_wiring(bp: Blueprint) -> list[str]:
         if e.prototype.get("type") != "inserter":
             continue
         for label, pos in (("pickup", e.pickup_position), ("drop", e.drop_position)):
-            if not bp.find_entities_filtered(position=tuple(pos)):
+            if not _hits(bp, e, pos):
                 problems.append(f"{e.name} at {tuple(e.global_position)} has nothing at its {label} position {tuple(pos)}")
     return problems
+
+
+EDGE = 1e-6  # tiles: a drop that lands on a collision box's edge to within float error counts as a hit
+
+
+def entities_at(bp: Blueprint, inserter, pos) -> list:
+    """The entities at `pos` (an inserter's pickup or drop), or within EDGE of it toward the inserter: a long-handed
+    inserter's drop lands exactly on a 2x2 furnace's far edge, 1.7 tiles in, where its collision box ends and float
+    error would decide."""
+    x, y = tuple(pos)
+    cx, cy = tuple(inserter.position)
+    dx, dy = cx - x, cy - y
+    norm = (dx * dx + dy * dy) ** 0.5 or 1.0
+    return bp.find_entities_filtered(position=(x, y)) or \
+        bp.find_entities_filtered(position=(x + EDGE * dx / norm, y + EDGE * dy / norm))
+
+
+def _hits(bp: Blueprint, inserter, pos) -> bool:
+    return bool(entities_at(bp, inserter, pos))
 
 
 def _electric(e) -> bool:
