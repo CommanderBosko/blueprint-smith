@@ -219,6 +219,33 @@ def test_harness_errors_propagate(monkeypatch):
         opt.optimise(REQUEST, evaluator=unavailable, jobs=2)
 
 
+# --- the registry hook (M2c piece D) ---------------------------------------------------------------------------
+def _fresh_registry(monkeypatch):
+    """Registrations a test makes vanish with it."""
+    for table in ("REGISTRY", "CHECKS", "RESEARCH", "VARIANTS", "SKELETONS", "EXPANDERS"):
+        monkeypatch.setattr(generators, table, dict(getattr(generators, table)))
+
+
+def test_skeletons_and_expand_register_as_a_pair(monkeypatch):
+    _fresh_registry(monkeypatch)
+    for lone in ({"skeletons": lambda request: []}, {"expand": lambda skeleton: []}):
+        with pytest.raises(ValueError, match="go together"):
+            generators.register("lonely", **lone)
+        assert "lonely" not in generators.REGISTRY
+    skeletons, expand = (lambda request: []), (lambda skeleton: [])
+    assert generators.register("staged", skeletons=skeletons, expand=expand)(toy_line) is toy_line
+    assert generators.SKELETONS["staged"] is skeletons and generators.EXPANDERS["staged"] is expand
+    assert generators.REGISTRY["staged"] is toy_line and "staged" not in generators.VARIANTS
+
+
+def test_the_bespoke_generators_stay_on_variants():
+    """circuit_block and the furnace columns have no staged hooks: they're the generators the precedence rule
+    protects (M2c plan, "Optimiser (D)"). They never gain a skeletons hook."""
+    bespoke = {"circuit_block", "smelting_column", "steel_column"}
+    assert bespoke <= set(generators.REGISTRY)
+    assert not bespoke & (set(generators.SKELETONS) | set(generators.EXPANDERS))
+
+
 # --- footprint and power on the real circuit block ---------------------------------------------------------------
 def test_footprint_of_the_default_circuit_block_is_14_by_14():
     """Leaving out the input labels (P3), the box runs from (-6.9, -4.7) to (6.9, 8.9): collision boxes sit inside
