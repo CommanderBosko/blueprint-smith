@@ -352,8 +352,9 @@ def test_the_vertical_stack_follows_the_products_height(hp, band_at, mirror):
     14, 3x3 gives 5 and 12, 5x5 gives 7 and 16."""
     assert band_y(hp) == band_at
     assert 2 * (hp + 3) == mirror
-    if hp == 4:
-        assert (plant_array.BAND_Y, plant_array.MIRROR, plant_array.OUT_IN_Y, plant_array.OUT_Y) == (6, 14, 4, 5)
+    # the generator's own geometry (E1) agrees: a machine of that height gives the same band and mirror
+    geo = plant_array.Geo(*({3: (A3, A3), 4: (EM, EM), 5: (FOUNDRY, FOUNDRY)}[hp]))
+    assert (geo.hp, geo.band_y, geo.mirror_y, geo.out_in_y, geo.out_y) == (hp, band_at, mirror, hp, hp + 1)
 
 
 @pytest.mark.parametrize("width, too_far", [(4, False), (3, False), (5, True)])
