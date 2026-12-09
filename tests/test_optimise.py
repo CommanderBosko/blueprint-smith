@@ -2,6 +2,7 @@
 
 A toy generator (a straight turbo belt of `length` tiles, so its footprint is length x 1) and a fake harness keep
 these off the real server; the real end-to-end run is the parent's (docs/m2-plan.md, verification step 7)."""
+import inspect
 import json
 import re
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from blueprint_smith import cli, generators, pipeline
 from blueprint_smith import optimise as opt
 from blueprint_smith.errors import SpecError
 from blueprint_smith.generators import Port
+from blueprint_smith.harness import verdict
 from blueprint_smith.pipeline import LABEL, build
 
 BELT = "turbo-transport-belt"
@@ -333,6 +335,10 @@ def _builds(monkeypatch) -> list[dict]:
 
 def _lengths(specs) -> list[int]:
     return [s["length"] for s in specs]
+
+
+def test_the_bar_is_the_harness_output_bar():
+    assert opt.RATE_BAR == inspect.signature(verdict.judge).parameters["rate_min"].default == 0.98
 
 
 @pytest.mark.parametrize("bound, kept", [(98.0, True), (97.99, False), (100.0, True), (240.0, True), (0.0, False)])

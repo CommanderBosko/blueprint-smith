@@ -34,11 +34,11 @@ from draftsman.data import entities, recipes
 from . import checks, effects, generators
 from .errors import BuildError, SpecError
 from .evaluate import evaluate
-from .generators.beaconed import MARGIN
 from .pipeline import LABEL, BuildResult, build
 
 TICKS = 60
 MAX_JOBS = 8  # harness runs at once by default (capped by the CPU count); each run takes about 6 s
+RATE_BAR = 0.98  # the harness's output bar (verdict.judge's rate_min): a skeleton's solver bound must reach it
 SKELETON_RUNS = 16  # harness runs one skeleton may use before the search moves to the next (two full batches)
 MACHINE_KEYS = ("product_machine", "intermediate_machine")  # spec keys that name a crafting machine
 _PREFIX = {"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
@@ -307,7 +307,7 @@ def optimise(request: dict, *, evaluator: Callable | None = None, jobs: int | No
 def _staged(request: dict, offered: list[tuple[str, generators.Skeleton]], harness: _Harness, skeleton_runs: int,
             rejected: list) -> Optimised:
     """The staged search over `offered` skeletons (the module docstring's stages 1-3)."""
-    bar = MARGIN * request["rate"] - 1e-9
+    bar = RATE_BAR * request["rate"] - 1e-9  # the generators' own 1e-9 slack for float noise
     kept = [(name, s) for name, s in offered if s.bound >= bar and _allowed(request, s.spec)]
     reps = [(c, name, s) for name, s in kept if (c := _candidate(s.spec, rejected))]
     reps.sort(key=lambda r: r[0].rank)
