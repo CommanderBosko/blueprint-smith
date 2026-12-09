@@ -135,6 +135,104 @@ def test_spec_errors(bad):
         build({**SPEC, **bad})
 
 
+# --- the geometry is size-generic (M2c E1) -----------------------------------------------------------------
+
+ASM3, FOUNDRY, FURNACE, STONE, STEEL = ("assembling-machine-3", "foundry", "electric-furnace", "stone-furnace",
+                                        "steel-furnace")
+PAIRS = {"EM/EM": pa.GEO, "asm3/asm3": pa.Geo(ASM3, ASM3), "foundry/foundry": pa.Geo(FOUNDRY, FOUNDRY),
+         "stone/stone": pa.Geo(STONE, STONE), "asm3/steel": pa.Geo(ASM3, STEEL), "EM/asm3": pa.Geo(pa.PLANT, ASM3)}
+
+
+def test_machine_sizes_come_from_prototype_data():
+    assert {m: pa.tiles(m) for m in (pa.PLANT, ASM3, "assembling-machine-1", FURNACE, FOUNDRY, STONE, STEEL)} == {
+        pa.PLANT: (4, 4), ASM3: (3, 3), "assembling-machine-1": (3, 3), FURNACE: (3, 3), FOUNDRY: (5, 5),
+        STONE: (2, 2), STEEL: (2, 2)}
+
+
+def test_the_default_geometry_is_the_red_blocks():
+    g = pa.GEO
+    assert (g.wp, g.hp, g.wk, g.hk) == (4, 4, 4, 4)
+    assert (g.out_in_y, g.out_y, g.band_y, g.mirror_y, g.out_b_y, g.merge_y, g.m_b_y) == (4, 5, 6, 14, 9, 7, 10)
+    assert g.counts == (("near_inserters", 2), ("hand_inserters", 2), ("far_inserters", 4), ("output_inserters", 2))
+    row = pa.row_layout(4)
+    assert (row.products, row.intermediates, row.end) == ((0, 10, 14, 24), (5, 19), 28)
+    assert row.gaps == ((4, 5, 0), (9, 5, 10), (18, 19, 14), (23, 19, 24))
+    assert pa.pole_columns(row) == [0, 4, 9, 18, 23, 29]
+    assert (pa.row_layout(1).products, pa.row_layout(1).intermediates, pa.row_layout(1).end) == ((5,), (0,), 9)
+
+
+@pytest.mark.parametrize("machine, band_y, mirror_y", [(ASM3, 5, 12), (pa.PLANT, 6, 14), (FOUNDRY, 7, 16)])
+def test_everything_under_the_machines_hangs_off_the_product_height(machine, band_y, mirror_y):
+    """The output row, the beacon band and the mirror line follow P's height (docs/m2c-plan.md, Layout)."""
+    g = pa.Geo(machine, machine)
+    assert (g.band_y, g.mirror_y) == (band_y, mirror_y)
+    assert (g.out_in_y, g.out_y) == (g.hp, g.hp + 1)
+    assert g.out_b_y == g.mirror_y - g.out_y and g.merge_y == (g.out_y + g.out_b_y) // 2
+    assert g.mirror(g.mirror(3, 2), 2) == 3 and g.mirror(0, g.hp) == g.mirror_y - (g.hp - 1)
+
+
+def test_the_row_pattern_follows_the_two_widths():
+    """K at x + Wp + 1, the second P at x + Wp + Wk + 2, gaps either side of K, an odd tail of Wk + Wp + 1."""
+    row = pa.row_layout(3, pa.Geo(ASM3, ASM3))
+    assert (row.products, row.intermediates, row.end) == ((0, 8, 15), (4, 11), 18)
+    assert row.gaps == ((3, 4, 0), (7, 4, 8), (14, 11, 15))
+    row = pa.row_layout(2, pa.Geo(pa.PLANT, ASM3))  # a 4-wide P over a 3-wide K
+    assert (row.products, row.intermediates, row.end) == ((0, 9), (5,), 13)
+    assert row.gaps == ((4, 5, 0), (8, 5, 9))
+
+
+def test_beacon_counts_at_other_sizes_match_the_plan():
+    """docs/m2c-plan.md finding 3: a 3x3 gets 3 or 4 beacons (5 with the east one), no machine gets 1, and a K
+    shorter than its P gets none, because the band sits 2 tiles under P (F24)."""
+    g = pa.Geo(ASM3, ASM3)
+    row = pa.row_layout(4, g)
+    products, middles = pa.beacon_counts(row, False, g)
+    assert [products[p] for p in row.products] == [3, 4, 4, 4] and [middles[k] for k in row.intermediates] == [4, 3]
+    products, middles = pa.beacon_counts(row, True, g)
+    assert [products[p] for p in row.products] == [3, 4, 4, 5] and [middles[k] for k in row.intermediates] == [4, 3]
+    for name in ("asm3/steel", "EM/asm3"):  # K one tile shorter than P
+        geo = PAIRS[name]
+        _, middles = pa.beacon_counts(pa.row_layout(4, geo), True, geo)
+        assert set(middles.values()) == {0}, name
+    for name, geo in PAIRS.items():
+        for n in range(1, 9):
+            for east in (False, True):
+                counts = {*pa.beacon_counts(pa.row_layout(n, geo), east, geo)[0].values()}
+                assert not counts & {1, 2}, (name, n, east)
+
+
+@pytest.mark.parametrize("name", PAIRS)
+def test_poles_stay_within_wire_reach_and_every_plant_has_room(name):
+    geo = PAIRS[name]
+    for n in range(1, 9):
+        row = pa.row_layout(n, geo)
+        poles = pa.pole_columns(row)
+        assert all(b - a <= 9 for a, b in zip(poles, poles[1:])), (n, poles)
+        assert min(pa.room_counts(row, geo)) >= 1, n
+
+
+def test_inserter_maxima_are_what_each_edge_can_hold():
+    """Even rows hold 4 long-handed inserters a K; an odd row's lone K at the west end or the tail sits partly out
+    of a pole's reach and holds 3. The maxima used to say 4 and silently placed 3."""
+    assert [pa.room_counts(pa.row_layout(n)) for n in (1, 2, 3, 4)] == [
+        (2, 2, 3, 2), (2, 2, 4, 2), (2, 2, 3, 2), (2, 2, 4, 2)]
+    assert pa.room_counts(pa.row_layout(4, pa.Geo(STONE, STONE)), pa.Geo(STONE, STONE)) == (1, 2, 2, 1)
+
+
+def test_a_count_the_edge_cannot_hold_is_refused_and_no_variant_asks_for_it():
+    spec = {**SPEC, "item": "electronic-circuit", "rate": 100, "plants_per_row": 1}
+    with pytest.raises(SpecError, match="far_inserters"):
+        build({**spec, "far_inserters": 4})
+    found = pa.variants({"item": "electronic-circuit", "rate": 100})
+    assert found and all(not (v["plants_per_row"] % 2 and v["far_inserters"] > 3) for v in found)
+    for v in found[::25]:
+        build(v)
+
+
+def test_the_red_variant_set_is_the_same_size_as_before_the_geometry_was_generalised():
+    assert len(pa.variants(REQUEST)) == 24
+
+
 # --- the flow check: one mutation per technique ---------------------------------------------------------------
 
 def _mutated(monkeypatch, mutate):

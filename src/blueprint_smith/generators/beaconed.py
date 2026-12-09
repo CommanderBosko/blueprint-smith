@@ -21,12 +21,12 @@ def count(spec: dict, key: str, default: int, low: int = 1, high: int = 4) -> in
     return n
 
 
-def plant(recipe: str, quality: str, beacons: int) -> effects.MachineRates:
-    """An EM plant on `recipe` with productivity-3 in every slot, under `beacons` beacons full of speed-3, all at
-    `quality`, with everything researched."""
-    slots = entities.raw[PLANT]["module_slots"]
+def plant(recipe: str, quality: str, beacons: int, machine: str = PLANT) -> effects.MachineRates:
+    """A `machine` (the EM plant by default) on `recipe` with productivity-3 in every slot, under `beacons` beacons
+    full of speed-3, all at `quality`, with everything researched."""
+    slots = entities.raw[machine]["module_slots"]
     beacon = effects.Beacon(((SPEED, quality),) * entities.raw[BEACON]["module_slots"], quality)
-    return effects.machine_rates(PLANT, recipe, quality=quality, modules=[(PROD, quality)] * slots,
+    return effects.machine_rates(machine, recipe, quality=quality, modules=[(PROD, quality)] * slots,
                                  beacons=[beacon] * beacons, research="all")
 
 

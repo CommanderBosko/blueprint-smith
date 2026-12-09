@@ -44,6 +44,7 @@ belt at y=7 from opposite sides: one row a lane, no undergrounds (F3, T9; the us
 in the inserter rows over each hand-off gap and at both row ends. Sizing comes from the solver (effects.py), each
 plant's beacons counted from the geometry (F24), and the measured legendary inserter rates (F28-F30).
 """
+import functools
 import itertools
 import math
 from dataclasses import dataclass
@@ -63,26 +64,94 @@ NORTH, EAST, SOUTH, WEST = Direction.NORTH, Direction.EAST, Direction.SOUTH, Dir
 # the in-block intermediate each product recipe is built around; the product's other ingredients are the near items
 INTERMEDIATES = {"advanced-circuit": "copper-cable", "electronic-circuit": "copper-cable"}
 
-# row A's bands; row B is their mirror image, y -> MIRROR - y (for an entity, its bottom tile maps to its top)
-FAR_Y, NEAR_Y, IN_Y, ROW_Y, OUT_IN_Y, OUT_Y, BAND_Y = -3, -2, -1, 0, 4, 5, 6
-MIRROR = 14
-OUT_B_Y = MIRROR - OUT_Y  # 9
-MERGE_Y = (OUT_Y + OUT_B_Y) // 2  # 7: the beacon row's middle, where both outputs side-load one belt (T9)
-PLANT_SIZE, BEACON_SIZE = 4, 3
+# row A's input bands, which don't depend on the machines; what hangs under them does (see Geo)
+FAR_Y, NEAR_Y, IN_Y, ROW_Y = -3, -2, -1, 0
+BEACON_SIZE = 3
 PORT_X = -8  # every input port's tile column: the front end's west edge
 M_X = -2  # the one-tile riser where the near items meet; its start is at (M_X, IN_Y)
-M_B_Y = MIRROR - (BAND_Y - 1) + 1  # 10: row B's riser, where its near items surface from under the band
 WEST_BEACON_X = -3  # the band's first beacon sits over the front end's risers
 # a full lane's share of a plant's time it can spend blocked before the machine bar fails it (P2)
 BLOCKED_MAX = 0.05
-# inserters per plant edge: near and output on a P's 4-tile edges (one may hold a pole), long-handed on a K's top
-# edge, hand-offs down a gap; (spec key, most)
-COUNTS = (("near_inserters", 2), ("hand_inserters", 2), ("far_inserters", 4), ("output_inserters", 2))
-MOST = tuple(high for _, high in COUNTS)
 
 
-def mirror(y: int, height: int = 1) -> int:
-    return MIRROR - (y + height - 1)
+@functools.cache
+def tiles(machine: str) -> tuple[int, int]:
+    """A machine's footprint in tiles, (width, height), from its prototype's collision box."""
+    (x1, y1), (x2, y2) = entities.raw[machine]["collision_box"]
+    return math.ceil(x2 - x1 - 1e-6), math.ceil(y2 - y1 - 1e-6)
+
+
+@dataclass(frozen=True)
+class Geo:
+    """The array's tile geometry for a pair of machines, P (product) and K (intermediate), top-aligned in row A with
+    row B mirrored about `mirror_y`. The x spacing comes from the two widths (`row_layout`), and everything under
+    the machines (the output row, its belt, the beacon band and the mirror) hangs off P's height. The default is the
+    red block's, 4x4 plants all round, so the 4x4 constants are the ones the confirmed layouts were built with."""
+    product: str = PLANT
+    intermediate: str = PLANT
+
+    @property
+    def wp(self) -> int:
+        return tiles(self.product)[0]
+
+    @property
+    def hp(self) -> int:
+        return tiles(self.product)[1]
+
+    @property
+    def wk(self) -> int:
+        return tiles(self.intermediate)[0]
+
+    @property
+    def hk(self) -> int:
+        return tiles(self.intermediate)[1]
+
+    @property
+    def out_in_y(self) -> int:  # the output inserters' row, right under P
+        return self.hp
+
+    @property
+    def out_y(self) -> int:  # row A's output belt
+        return self.hp + 1
+
+    @property
+    def band_y(self) -> int:  # the beacon band's top row
+        return self.hp + 2
+
+    @property
+    def mirror_y(self) -> int:
+        return 2 * (self.hp + 3)
+
+    @property
+    def out_b_y(self) -> int:  # row B's output belt
+        return self.mirror_y - self.out_y
+
+    @property
+    def merge_y(self) -> int:  # the beacon row's middle, where both outputs side-load one belt (T9)
+        return (self.out_y + self.out_b_y) // 2
+
+    @property
+    def m_b_y(self) -> int:  # row B's riser, where its near items surface from under the band
+        return self.mirror_y - (self.band_y - 1) + 1
+
+    def mirror(self, y: int, height: int = 1) -> int:
+        """Row A's y -> row B's (for an entity, its bottom tile maps to its top)."""
+        return self.mirror_y - (y + height - 1)
+
+    @property
+    def counts(self) -> tuple[tuple[str, int], ...]:
+        """(spec key, most) for each link's inserters: near and output along a P's edge (a pole may take a tile),
+        hand-offs down a gap, long-handed ones along a K's top edge."""
+        edge = min(2, self.wp - 1)
+        return (("near_inserters", edge), ("hand_inserters", min(2, self.hp, self.hk)), ("far_inserters", self.wk),
+                ("output_inserters", edge))
+
+    @property
+    def most(self) -> tuple[int, ...]:
+        return tuple(high for _, high in self.counts)
+
+
+GEO = Geo()
 
 
 @dataclass(frozen=True)
@@ -102,55 +171,65 @@ class Row:
         return {k: tuple(ps) for k, ps in out.items()}
 
 
-def row_layout(n: int) -> Row:
+def row_layout(n: int, geo: Geo = GEO) -> Row:
     """n product plants in pairs around an intermediate plant (P > K < P), pairs touching; an odd last one is
-    K > P, so a P always ends the row."""
+    K > P, so a P always ends the row. One tile of gap on each side of a K is the hand-off."""
+    wp, wk = geo.wp, geo.wk
     products, intermediates, gaps = [], [], []
     x = 0
     for i in range(0, n, 2):
         if i + 1 < n:
-            products += [x, x + 10]
-            intermediates.append(x + 5)
-            gaps += [(x + 4, x + 5, x), (x + 9, x + 5, x + 10)]
-            x += 14
+            products += [x, x + wp + wk + 2]
+            intermediates.append(x + wp + 1)
+            gaps += [(x + wp, x + wp + 1, x), (x + wp + wk + 1, x + wp + 1, x + wp + wk + 2)]
+            x += 2 * wp + wk + 2
         else:
             intermediates.append(x)
-            products.append(x + 5)
-            gaps.append((x + 4, x, x + 5))
-            x += 9
+            products.append(x + wk + 1)
+            gaps.append((x + wk, x, x + wk + 1))
+            x += wp + wk + 1
     return Row(tuple(products), tuple(intermediates), tuple(gaps), x)
 
 
-def band(row: Row) -> list[int]:
+def band(row: Row, geo: Geo = GEO) -> list[int]:
     """The shared beacon row's columns: every 3 tiles from over the front end until the last P has 4 (F24)."""
-    last = max(row.products) + PLANT_SIZE - 1 + 3  # a beacon may start 2 tiles of gap past a machine's east edge
+    last = max(row.products) + geo.wp - 1 + 3  # a beacon may start 2 tiles of gap past a machine's east edge
     return list(range(WEST_BEACON_X, last + 1, BEACON_SIZE))
 
 
-def _reaches(bx: int, by: int, px: int, py: int) -> bool:
-    """A beacon at (bx, by) reaches the plant at (px, py): its footprint grown by its supply distance overlaps the
-    plant's collision box (F24)."""
+def _reaches(bx: int, by: int, px: int, py: int, machine: str) -> bool:
+    """A beacon at (bx, by) reaches the machine at (px, py): its footprint grown by its supply distance overlaps the
+    machine's collision box (F24)."""
     d = entities.raw[BEACON]["supply_area_distance"]
-    (x1, y1), (x2, y2) = entities.raw[PLANT]["collision_box"]
-    cx = cy = PLANT_SIZE / 2
+    (x1, y1), (x2, y2) = entities.raw[machine]["collision_box"]
+    w, h = tiles(machine)
+    cx, cy = w / 2, h / 2
     return (px + cx + x1 < bx + BEACON_SIZE + d and px + cx + x2 > bx - d
             and py + cy + y1 < by + BEACON_SIZE + d and py + cy + y2 > by - d)
 
 
-def beacon_counts(row: Row, east_beacon: bool) -> tuple[dict[int, int], dict[int, int]]:
+def beacon_counts(row: Row, east_beacon: bool, geo: Geo = GEO) -> tuple[dict[int, int], dict[int, int]]:
     """Beacons reaching each P and each K of row A (row B mirrors it): {left column: count}."""
-    beacons = [(x, BAND_Y) for x in band(row)] + ([(row.end, ROW_Y)] if east_beacon else [])
+    beacons = [(x, geo.band_y) for x in band(row, geo)] + ([(row.end, ROW_Y)] if east_beacon else [])
 
-    def n(px):
-        return sum(_reaches(bx, by, px, ROW_Y) for bx, by in beacons)
+    def n(px, machine):
+        return sum(_reaches(bx, by, px, ROW_Y, machine) for bx, by in beacons)
 
-    return {p: n(p) for p in row.products}, {k: n(k) for k in row.intermediates}
+    return {p: n(p, geo.product) for p in row.products}, {k: n(k, geo.intermediate) for k in row.intermediates}
 
 
 def pole_columns(row: Row) -> list[int]:
     """Medium poles in every inserter row: over the hand-off gaps, at the row's west edge (reaching the band's west
-    beacon) and just past its east end (the east beacons). Neighbours are at most 9 apart (wire reach)."""
-    return sorted({0, *(g for g, _, _ in row.gaps), row.end + 1})
+    beacon) and just past its east end (the east beacons), plus evenly spaced ones wherever two of those would be
+    further apart than a wire reaches (wide pairs, where the seam between two pairs has no gap)."""
+    reach = int(entities.raw[POLE]["maximum_wire_distance"])
+    columns = sorted({0, *(g for g, _, _ in row.gaps), row.end + 1})
+    out = [columns[0]]
+    for c in columns[1:]:
+        steps = -(-(c - out[-1]) // reach)  # ceil
+        out += [out[-1] + (c - out[-1]) * i // steps for i in range(1, steps)]
+        out.append(c)
+    return out
 
 
 def _powered(columns: list[int]) -> set[int]:
@@ -158,10 +237,22 @@ def _powered(columns: list[int]) -> set[int]:
     return {x for c in columns for x in range(c - reach, c + reach + 1)}
 
 
-def inserter_columns(left: int, poles: list[int]) -> list[int]:
+def inserter_columns(left: int, poles: list[int], width: int = GEO.wp) -> list[int]:
     """A plant's edge tiles an inserter can use: powered, and not a pole's tile."""
     powered = _powered(poles)
-    return [x for x in range(left, left + PLANT_SIZE) if x in powered and x not in poles]
+    return [x for x in range(left, left + width) if x in powered and x not in poles]
+
+
+def room_counts(row: Row, geo: Geo = GEO) -> tuple[int, ...]:
+    """`geo.most`, held to what each plant's edge can really take in this row: a pole takes a tile, and in an odd row
+    the lone K at the west end (or the one at its tail) sits partly out of a pole's reach, so it holds one fewer
+    long-handed inserter than the K between two poles."""
+    poles = pole_columns(row)
+    near = min(len(inserter_columns(p, poles, geo.wp)) for p in row.products)
+    far = min(len(inserter_columns(k, poles, geo.wk)) for k in row.intermediates)
+    most = list(geo.most)
+    most[0], most[2], most[3] = min(most[0], near), min(most[2], far), min(most[3], near)
+    return tuple(most)
 
 
 def reset_after(row: Row) -> int:
@@ -169,7 +260,7 @@ def reset_after(row: Row) -> int:
     return len(row.products) // 2
 
 
-def reset_column(row: Row, poles: list[int], n_out: int) -> int | None:
+def reset_column(row: Row, poles: list[int], n_out: int, geo: Geo = GEO) -> int | None:
     """The column of the lane reset's splitter (T12): the first x between the last output inserter before the reset
     and the first one after it where x and x + 1 are free in the output inserter row (the splitter's other half and
     the side-load belt). None for a row too short to reset, or with no room."""
@@ -177,8 +268,8 @@ def reset_column(row: Row, poles: list[int], n_out: int) -> int | None:
     if h == 0:
         return None
     ps = sorted(row.products)
-    lo = max(inserter_columns(ps[h - 1], poles)[-n_out:]) + 1
-    hi = min(inserter_columns(ps[h], poles)[-n_out:]) - 1
+    lo = max(inserter_columns(ps[h - 1], poles, geo.wp)[-n_out:]) + 1
+    hi = min(inserter_columns(ps[h], poles, geo.wp)[-n_out:]) - 1
     return next((x for x in range(lo, hi) if x not in poles and x + 1 not in poles), None)
 
 
@@ -214,7 +305,7 @@ class Sizing:
 
 
 def sizing(rate: float, quality: str, recipe: Recipe, row: Row, east_beacon: bool, n_near: int, n_hand: int,
-           n_far: int, n_out: int) -> Sizing:
+           n_far: int, n_out: int, geo: Geo = GEO) -> Sizing:
     """The block's link math at `rate` products/s, shared by the notes and `variants` so they can't drift. Each row
     carries half the rate. A P's near link carries n_near x 87.47/s of both near items (F30) and its hand-off from K
     n_hand x 120/s (F28); a K's far link carries n_far x 13.33/s (F29) and scales the P's it feeds by that and its
@@ -223,9 +314,9 @@ def sizing(rate: float, quality: str, recipe: Recipe, row: Row, east_beacon: boo
     after the first `reset_after` P, so the last P before it and the last P of the row need the most. The row
     delivers its plants in lane order, west to east, up to the 120/s lane its whole output belt side-loads (T9)."""
     stack, long = effects.LEGENDARY_STACK_INSERTER, effects.LEGENDARY_LONG_INSERTER
-    p_beacons, k_beacons = beacon_counts(row, east_beacon)
-    products = {p: plant(recipe.product, quality, n) for p, n in p_beacons.items()}
-    middles = {k: plant(recipe.intermediate, quality, n) for k, n in k_beacons.items()}
+    p_beacons, k_beacons = beacon_counts(row, east_beacon, geo)
+    products = {p: plant(recipe.product, quality, n, geo.product) for p, n in p_beacons.items()}
+    middles = {k: plant(recipe.intermediate, quality, n, geo.intermediate) for k, n in k_beacons.items()}
     made = {p: m.products[recipe.product] for p, m in products.items()}
 
     def need(p, out):  # the P at `p`'s ingredients/s for `out` products/s
@@ -293,12 +384,12 @@ def blocks(rate: float, s: Sizing) -> bool:
     return rate / 2 >= MARGIN * LANE and s.capacity * (1 - BLOCKED_MAX) > LANE
 
 
-def _layouts(rate: float, quality: str, recipe: Recipe):
+def _layouts(rate: float, quality: str, recipe: Recipe, geo: Geo = GEO):
     """(plants per row, east beacon) for every layout whose plants alone could pass, smallest first."""
     for n in range(1, 9):
-        row = row_layout(n)
+        row = row_layout(n, geo)
         for east in (False, True):
-            s = sizing(rate, quality, recipe, row, east, *MOST)  # as many inserters as fit: the plants decide
+            s = sizing(rate, quality, recipe, row, east, *room_counts(row, geo), geo=geo)  # as many as fit: the plants decide
             if s.bound >= MARGIN * rate - 1e-9 and not blocks(rate, s):
                 yield n, east
 
@@ -323,7 +414,7 @@ def variants(request: dict) -> list[dict]:
         if n not in counts:
             continue
         row = row_layout(n)
-        for n_near, n_hand, n_far, n_out in itertools.product(*(range(1, high + 1) for high in MOST)):
+        for n_near, n_hand, n_far, n_out in itertools.product(*(range(1, high + 1) for high in room_counts(row))):
             if sizing(rate, quality, recipe, row, east, n_near, n_hand, n_far, n_out).bound >= MARGIN * rate - 1e-9:
                 out.append({"type": "plant_array", "item": item, "rate": rate, "plants_per_row": n,
                             "east_beacon": east, "near_inserters": n_near, "hand_inserters": n_hand,
@@ -337,12 +428,12 @@ FLOWS = {("near belt", "product plant"), ("far belt", "intermediate plant"),
          ("intermediate plant", "product plant"), ("product plant", "output belt")}
 
 
-def _belt_role(x: int, y: int) -> str | None:
-    if y in (FAR_Y, mirror(FAR_Y)) and x > PORT_X + 1:
+def _belt_role(x: int, y: int, g: Geo) -> str | None:
+    if y in (FAR_Y, g.mirror(FAR_Y)) and x > PORT_X + 1:
         return "far belt"
-    if y in (NEAR_Y, mirror(NEAR_Y)) and x >= M_X:
+    if y in (NEAR_Y, g.mirror(NEAR_Y)) and x >= M_X:
         return "near belt"
-    if y in (OUT_Y, OUT_B_Y) and x >= 0:
+    if y in (g.out_y, g.out_b_y) and x >= 0:
         return "output belt"
     return None
 
@@ -356,13 +447,20 @@ def _roles(bp) -> tuple[str | None, str | None]:
     return (products[0] if len(products) == 1 else None), (middles[0] if len(middles) == 1 else None)
 
 
-def _role(bp, pos, product, middle) -> str | None:
+def _geo(bp) -> Geo:
+    """The machine pair a built block uses, read from its plants (assemblers for now; later, role tags)."""
+    names = {e.recipe: e.name for e in bp.entities if e.prototype.get("type") == "assembling-machine" and e.recipe}
+    product, middle = _roles(bp)
+    return Geo(names.get(product, PLANT), names.get(middle, PLANT))
+
+
+def _role(bp, pos, product, middle, g: Geo) -> str | None:
     for e in bp.find_entities_filtered(position=tuple(pos)):
         kind = e.prototype.get("type")
         if kind == "assembling-machine":
             return {product: "product plant", middle: "intermediate plant"}.get(e.recipe, f"a {e.recipe} plant")
         if kind == "transport-belt":
-            return _belt_role(math.floor(e.position.x), math.floor(e.position.y)) or "a front-end belt"
+            return _belt_role(math.floor(e.position.x), math.floor(e.position.y), g) or "a front-end belt"
     return None
 
 
@@ -380,18 +478,19 @@ def check_flow(bp) -> list[str]:
     product, middle = _roles(bp)
     if product is None or middle is None:
         return ["the array needs exactly one product recipe and one intermediate recipe that it eats"]
+    g = _geo(bp)
     moves: dict[tuple, set] = {}
     plants = {}
     belts = {(e.tile_position.x, e.tile_position.y): e for e in bp.entities
              if e.prototype.get("type") == "transport-belt"}
-    merge_x = max((x for (x, y) in belts if y == OUT_B_Y), default=None)
+    merge_x = max((x for (x, y) in belts if y == g.out_b_y), default=None)
     for e in bp.entities:
         kind = e.prototype.get("type")
         if kind == "assembling-machine":
             plants[(e.tile_position.x, e.tile_position.y)] = e
         elif kind == "inserter":
             picks, drops = e.pickup_position, e.drop_position
-            move = (_role(bp, picks, product, middle), _role(bp, drops, product, middle))
+            move = (_role(bp, picks, product, middle, g), _role(bp, drops, product, middle, g))
             if move not in FLOWS:
                 problems.append(f"{_where(e)} moves items from {move[0] or 'nothing'} to {move[1] or 'nothing'}")
                 continue
@@ -402,9 +501,9 @@ def check_flow(bp) -> list[str]:
                     moves.setdefault((target.tile_position.x, target.tile_position.y), set()).add((end, move))
         elif kind == "transport-belt":
             at = (e.tile_position.x, e.tile_position.y)
-            role = _belt_role(*at)
-            if at in ((merge_x, OUT_Y), (merge_x, OUT_B_Y)):  # each output's last tile turns in to the merge
-                name, facing = ("output A", SOUTH) if at[1] == OUT_Y else ("output B", NORTH)
+            role = _belt_role(*at, g)
+            if at in ((merge_x, g.out_y), (merge_x, g.out_b_y)):  # each output's last tile turns in to the merge
+                name, facing = ("output A", SOUTH) if at[1] == g.out_y else ("output B", NORTH)
                 if e.direction != facing:
                     problems.append(f"{_where(e)} must turn {name} {facing.name.lower()} into the merge")
             elif role is not None and e.direction != EAST:
@@ -416,7 +515,7 @@ def check_flow(bp) -> list[str]:
         for end, (a, b) in sorted(needs.get(e.recipe, set()) - moves.get(at, set())):
             problems.append(f"{_where(e)} has no inserter moving items from {a} to {b}")
 
-    rows = {"A": (IN_Y, NORTH, 1), "B": (M_B_Y, SOUTH, -1)}
+    rows = {"A": (IN_Y, NORTH, 1), "B": (g.m_b_y, SOUTH, -1)}
     near = len(recipe_for(product).near) if product in INTERMEDIATES else 2
     for name, (y, up, behind) in rows.items():
         start = belts.get((M_X, y))
@@ -435,7 +534,7 @@ def check_flow(bp) -> list[str]:
                 problems.append(f"row {name}: no belt at {(x, y)} side-loading the riser from the "
                                 f"{'west' if facing == EAST else 'east'} (F3): each near item needs its own lane")
 
-    for y in range(M_B_Y + 1, mirror(NEAR_Y)):
+    for y in range(g.m_b_y + 1, g.mirror(NEAR_Y)):
         b = belts.get((M_X, y))
         if b is None or b.direction != SOUTH:
             problems.append(f"row B: no belt at {(M_X, y)} flowing south from its riser to its near belt")
@@ -446,8 +545,8 @@ def check_flow(bp) -> list[str]:
     h = len(row_ps) // 2
     splitters = [e for e in bp.entities if e.name == SPLITTER and e.direction == EAST]
     for name, (sy, oy, priority, side_y, facing) in {
-            "A": (OUT_IN_Y, OUT_Y, "left", OUT_IN_Y, SOUTH),
-            "B": (OUT_B_Y, OUT_B_Y, "right", mirror(OUT_IN_Y), NORTH)}.items():
+            "A": (g.out_in_y, g.out_y, "left", g.out_in_y, SOUTH),
+            "B": (g.out_b_y, g.out_b_y, "right", g.mirror(g.out_in_y), NORTH)}.items():
         found = [e for e in splitters if e.tile_position.y == sy and e.tile_position.x >= 0]
         if h == 0:
             continue
@@ -464,15 +563,15 @@ def check_flow(bp) -> list[str]:
         if side is None or side.direction != facing:
             problems.append(f"row {name}: no belt at {(x + 1, side_y)} flowing {facing.name.lower()} to side-load the "
                             f"lane reset's priority half onto the near lane (T12)")
-        upstream = sum(1 for px in row_ps if px + PLANT_SIZE <= x + 1)
+        upstream = sum(1 for px in row_ps if px + g.wp <= x + 1)
         if upstream != h:
             problems.append(f"row {name}: the lane reset at x={x} comes after {upstream} plants, not half the row ({h})")
 
     if merge_x is not None:
-        mid = belts.get((merge_x, MERGE_Y))
+        mid = belts.get((merge_x, g.merge_y))
         if mid is None or mid.direction != EAST:
-            problems.append(f"no belt at {(merge_x, MERGE_Y)} flowing east for both outputs to side-load (T9)")
-        for y, name, facing in ((MERGE_Y - 1, "output A", SOUTH), (MERGE_Y + 1, "output B", NORTH)):
+            problems.append(f"no belt at {(merge_x, g.merge_y)} flowing east for both outputs to side-load (T9)")
+        for y, name, facing in ((g.merge_y - 1, "output A", SOUTH), (g.merge_y + 1, "output B", NORTH)):
             b = belts.get((merge_x, y))
             if b is None or b.direction != facing:
                 problems.append(f"no belt at {(merge_x, y)} bringing {name} {facing.name.lower()} into the merge: "
@@ -482,38 +581,48 @@ def check_flow(bp) -> list[str]:
 
 # -- the generator -------------------------------------------------------------------------------------------------
 
+def _room(left: int, width: int, poles: list[int], need: int, what: str) -> list[int]:
+    """A plant's usable edge columns, or a SpecError when fewer than `need` inserters fit (poles take tiles)."""
+    cols = inserter_columns(left, poles, width)
+    if len(cols) < need:
+        raise SpecError(f"{what} at x={left} has room for {len(cols)} inserter(s) on an edge, not {need}")
+    return cols
+
+
 @register("plant_array", checks=(check_flow,), variants=variants, research="all")
 def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
     recipe = recipe_for(spec.get("item", "advanced-circuit"))
+    geo = GEO  # the red block's machines; the spec will choose them (E2)
     rate = spec.get("rate", 2 * LANE)
     if not _rate_ok(rate):
         raise SpecError(f"'rate' must be a number of {recipe.product}/s above 0 and at most {2 * LANE:g} (a stacked "
                         f"{BELT}), got {rate!r}")
     quality = spec.get("quality", "legendary")
     effects.quality_level(quality)  # raises SpecError for an unknown quality
-    smallest = next(_layouts(rate, quality, recipe), (1, True))  # nothing passes: the smallest, with its WARNINGs
+    smallest = next(_layouts(rate, quality, recipe, geo), (1, True))  # nothing passes: the smallest, with its WARNINGs
     n = count(spec, "plants_per_row", smallest[0], 1, 8)
     east = spec.get("east_beacon", smallest[1] if n == smallest[0] else True)
     if not isinstance(east, bool):
         raise SpecError(f"'east_beacon' must be true or false, got {east!r}")
-    row = row_layout(n)
+    row = row_layout(n, geo)
 
     # each link's default: the fewest inserters that carry its demand with the harness's margin, by `sizing`
-    picked = list(MOST)
-    for i, (key, high) in enumerate(COUNTS):
+    most = room_counts(row, geo)
+    picked = list(most)
+    for i, ((key, _), high) in enumerate(zip(geo.counts, most)):
         for k in range(1, high + 1):
-            link = sizing(rate, quality, recipe, row, east, *picked[:i], k, *picked[i + 1:]).links[i]
+            link = sizing(rate, quality, recipe, row, east, *picked[:i], k, *picked[i + 1:], geo=geo).links[i]
             if link.carries * MARGIN >= link.demand - 1e-9:
                 break
         picked[i] = count(spec, key, k, 1, high)
     n_near, n_hand, n_far, n_out = picked
-    s = sizing(rate, quality, recipe, row, east, *picked)
+    s = sizing(rate, quality, recipe, row, east, *picked, geo=geo)
 
     out: list = []
 
     def add(name, x, y, height=1, direction=None, both=True, **kw):
         """Place an entity in row A's coordinates and, with `both`, its mirror image in row B."""
-        for my, d in ((y, direction),) + (((mirror(y, height), _flip(direction)),) if both else ()):
+        for my, d in ((y, direction),) + (((geo.mirror(y, height), _flip(direction)),) if both else ()):
             if d is not None:
                 kw["direction"] = d
             out.append(new_entity(name, tile_position=(x, my), **kw))
@@ -526,40 +635,40 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
 
     # plants, beacons and poles
     for p in row.products:
-        add(PLANT, p, ROW_Y, PLANT_SIZE, recipe=recipe.product, quality=quality)
+        add(geo.product, p, ROW_Y, geo.hp, recipe=recipe.product, quality=quality)
     for k in row.intermediates:
-        add(PLANT, k, ROW_Y, PLANT_SIZE, recipe=recipe.intermediate, quality=quality)
-    for x in band(row):
-        add(BEACON, x, BAND_Y, BEACON_SIZE, both=False, quality=quality)
+        add(geo.intermediate, k, ROW_Y, geo.hk, recipe=recipe.intermediate, quality=quality)
+    for x in band(row, geo):
+        add(BEACON, x, geo.band_y, BEACON_SIZE, both=False, quality=quality)
     if east:
         add(BEACON, row.end, ROW_Y, BEACON_SIZE, quality=quality)
     for e in out:
-        modules(e, PROD if e.name == PLANT else SPEED, quality)
+        modules(e, PROD if e.name in (geo.product, geo.intermediate) else SPEED, quality)
     poles = pole_columns(row)
     for x in poles:
         add(POLE, x, IN_Y)
-        add(POLE, x, OUT_IN_Y)
+        add(POLE, x, geo.out_in_y)
 
     # inserters: near belt -> P, far belt -> K (long-handed), K -> P across each gap, P -> output belt
     near_xs, far_xs, out_xs = [], [], []
     for p in row.products:
-        cols = inserter_columns(p, poles)
+        cols = _room(p, geo.wp, poles, max(n_near, n_out), "a product plant")
         near_xs += cols[:n_near]
         out_xs += cols[-n_out:]
     for k in row.intermediates:
-        far_xs += inserter_columns(k, poles)[:n_far]
+        far_xs += _room(k, geo.wk, poles, n_far, "an intermediate plant")[:n_far]
     for x in near_xs:
         add(INSERTER, x, IN_Y, direction=NORTH, quality=quality)
     for x in far_xs:
         add(LONG, x, IN_Y, direction=NORTH, quality=quality)
     for x in out_xs:
-        add(INSERTER, x, OUT_IN_Y, direction=NORTH, quality=quality)
+        add(INSERTER, x, geo.out_in_y, direction=NORTH, quality=quality)
     for g, k, _ in row.gaps:
         for y in range(ROW_Y, ROW_Y + n_hand):
             add(INSERTER, g, y, direction=EAST if k > g else WEST, quality=quality)
 
     # row belts: each starts where the front end hands over and ends at its last inserter (no idle belt, T5)
-    merge_x = max(row.end + 3, band(row)[-1] + BEACON_SIZE)
+    merge_x = max(row.end + 3, band(row, geo)[-1] + BEACON_SIZE)
     for x in range(PORT_X + 2, max(far_xs) + 1):
         belt(x, FAR_Y, EAST, both=True)
     for x in range(M_X + 1, max(near_xs) + 1):
@@ -567,29 +676,29 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
     # the lane reset (T12, the user's, 2026-10-12): halfway along each output belt a splitter sends the far lane's
     # items out its near-side half, which turns back and side-loads them onto the near lane, so the far lane is
     # empty again for the row's last plants
-    rx = reset_column(row, poles, n_out)
+    rx = reset_column(row, poles, n_out, geo)
     for x in range(min(out_xs), merge_x):
         if x != rx:
-            belt(x, OUT_Y, EAST)
-            belt(x, OUT_B_Y, EAST)
+            belt(x, geo.out_y, EAST)
+            belt(x, geo.out_b_y, EAST)
     if rx is not None:
-        out.append(new_entity(SPLITTER, tile_position=(rx, OUT_IN_Y), direction=EAST, output_priority="left"))
-        out.append(new_entity(SPLITTER, tile_position=(rx, OUT_B_Y), direction=EAST, output_priority="right"))
-        add(BELT, rx + 1, OUT_IN_Y, direction=SOUTH)  # and its mirror image, flowing north
+        out.append(new_entity(SPLITTER, tile_position=(rx, geo.out_in_y), direction=EAST, output_priority="left"))
+        out.append(new_entity(SPLITTER, tile_position=(rx, geo.out_b_y), direction=EAST, output_priority="right"))
+        add(BELT, rx + 1, geo.out_in_y, direction=SOUTH)  # and its mirror image, flowing north
 
     # the east merge (T9): past the band's end both outputs turn in and side-load one belt from opposite sides
-    for y in range(OUT_Y, MERGE_Y):
+    for y in range(geo.out_y, geo.merge_y):
         belt(merge_x, y, SOUTH)
-    for y in range(MERGE_Y + 1, OUT_B_Y + 1):
+    for y in range(geo.merge_y + 1, geo.out_b_y + 1):
         belt(merge_x, y, NORTH)
-    belt(merge_x, MERGE_Y, EAST)
+    belt(merge_x, geo.merge_y, EAST)
 
     # the west front end (see the module docstring): risers M where the near items meet, then each row's near belt.
     # Row A's M is at the top of the front end; row B's as soon as its near items surface from under the band, so
     # one belt runs down to row B's near belt instead of one per item (the user's in-game copy, 2026-10-12).
     belt(M_X, IN_Y, NORTH)
-    belt(M_X, M_B_Y, SOUTH)
-    for y in range(M_B_Y + 1, mirror(NEAR_Y)):
+    belt(M_X, geo.m_b_y, SOUTH)
+    for y in range(geo.m_b_y + 1, geo.mirror(NEAR_Y)):
         belt(M_X, y, SOUTH)
     add(BELT, M_X, NEAR_Y, direction=EAST)
     two = len(recipe.near) == 2
@@ -603,7 +712,7 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
     belt(fx, FAR_Y + 1, SOUTH)
     underground(fx, g_y - 1, SOUTH, "input")
     underground(fx, hop_out, SOUTH, "output")
-    for y in range(hop_out + 1, mirror(FAR_Y)):
+    for y in range(hop_out + 1, geo.mirror(FAR_Y)):
         belt(fx, y, SOUTH)
     # the first near item: straight over the far item's hop, split at x=-4; up and down x=-3 to the west side of
     # each M
@@ -618,13 +727,13 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
         underground(gx, p_y - 1, SOUTH, "input")
         underground(gx, p_y + 1, SOUTH, "output")
     else:
-        for y in range(g_y + 2, BAND_Y - 1):
+        for y in range(g_y + 2, geo.band_y - 1):
             belt(gx, y, SOUTH)
-    belt(gx, M_B_Y, EAST)
+    belt(gx, geo.m_b_y, EAST)
     risers = (gx, M_X + 1) if two else (gx,)
     for x in risers:  # the risers pass under the band's west beacon
-        underground(x, BAND_Y - 1, SOUTH, "input")
-        underground(x, mirror(BAND_Y - 1), SOUTH, "output")
+        underground(x, geo.band_y - 1, SOUTH, "input")
+        underground(x, geo.mirror(geo.band_y - 1), SOUTH, "output")
     if two:
         # the second near item: straight over both hops, split at x=-2; up and down x=-1 to the east side of each M
         px = M_X + 1
@@ -635,24 +744,24 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
             belt(px, y, NORTH)
         belt(px, IN_Y, WEST)
         belt(px, p_y + 1, SOUTH)
-        belt(px, M_B_Y, WEST)
+        belt(px, geo.m_b_y, WEST)
 
-    notes = _notes(rate, recipe, row, east, s, quality)
-    wants = block_inputs(rate, quality, recipe)
+    notes = _notes(rate, recipe, row, east, s, quality, geo)
+    wants = block_inputs(rate, quality, recipe, geo)
     ports = [
         Port("input", recipe.far, BELT, (PORT_X, FAR_Y), int(EAST), wants[recipe.far], STACK),
         Port("input", recipe.near[0], BELT, (PORT_X, g_y), int(EAST), wants[recipe.near[0]], STACK),
         *([Port("input", recipe.near[1], BELT, (PORT_X, p_y), int(EAST), wants[recipe.near[1]], STACK)]
           if len(recipe.near) == 2 else []),
-        Port("output", recipe.product, BELT, (merge_x, MERGE_Y), int(EAST), float(rate), STACK),
+        Port("output", recipe.product, BELT, (merge_x, geo.merge_y), int(EAST), float(rate), STACK),
     ]
     return out, notes, ports
 
 
-def block_inputs(rate: float, quality: str, recipe: Recipe) -> dict[str, float]:
+def block_inputs(rate: float, quality: str, recipe: Recipe, geo: Geo = GEO) -> dict[str, float]:
     """Items/s of each input the block eats at `rate` (beacons change speed, not productivity)."""
-    product = plant(recipe.product, quality, 0).demand(rate).ingredients
-    middle = plant(recipe.intermediate, quality, 0).demand(product[recipe.intermediate]).ingredients
+    product = plant(recipe.product, quality, 0, geo.product).demand(rate).ingredients
+    middle = plant(recipe.intermediate, quality, 0, geo.intermediate).demand(product[recipe.intermediate]).ingredients
     return {**{i: product[i] for i in recipe.near}, recipe.far: middle[recipe.far]}
 
 
@@ -660,8 +769,8 @@ def _flip(d):
     return {NORTH: SOUTH, SOUTH: NORTH}.get(d, d)
 
 
-def _notes(rate, recipe, row, east, s: Sizing, quality) -> list[str]:
-    p_beacons, _ = beacon_counts(row, east)
+def _notes(rate, recipe, row, east, s: Sizing, quality, geo: Geo = GEO) -> list[str]:
+    p_beacons, _ = beacon_counts(row, east, geo)
     cable = {k: m.products[recipe.intermediate] for k, m in s.intermediates.items()}
     notes = [
         f"{len(row.products)} {recipe.product} plants and {len(row.intermediates)} {recipe.intermediate} plants per "

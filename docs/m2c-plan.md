@@ -176,3 +176,10 @@ The user answered "all recommended" to all seven, and confirmed the reading of t
 5. **Coverage by pair:** 162 builds, not 107 or 931.
 6. **Roles by entity tag** in `check_flow`, not by passing the spec to every generator's checks.
 7. **One ★ preview, E3:** every front-end case, band-less and fuel lanes included, as ASCII before any code. Anything it doesn't settle comes back to you before it's built.
+
+## Progress log
+
+- **2026-12-08, E1 done** (`generators/plant_array.py`, `generators/beaconed.py`, `tests/test_plant_array.py`; main session). The 4x4 constants became a `Geo` (machine pair -> sizes -> every y under the machines, the row pattern from the two widths, the pole rule, the inserter maxima). The red block is unchanged: 225 specs (every plants-per-row count from 1 to 8 with and without the east beacon, red and green, every inserter tuple at 4 a row, and the optimiser's variants) rebuilt entity for entity, note for note and port for port against a snapshot taken before the change, and `tests/test_confirmed.py`, the red harness runs and the 24 red variants are as before.
+  - **Finding, fixed:** in an odd-length row the lone K at the west end, or the one at the tail, sits partly out of a pole's reach and holds 3 long-handed inserters, not 4. The old maxima said 4, so `sizing` counted 4 and the build placed 3 without saying so. `room_counts(row, geo)` now holds each maximum to what the row's edges take, and `variants` stops offering the infeasible ones: the 16 green-100/s variants at 1 plant a row with 4 far inserters are gone. No red variant changes (red needs 4 a row).
+  - **Plan figures checked against the geometry** (finding 3): a 3x3 pair at 4 a row gets 3, 4, 4, 4 beacons (3, 4, 4, 5 with the east beacon) and its Ks 4 and 3; no machine gets 1 or 2; a K one tile shorter than its P gets none. The wide-pair pole rule keeps neighbours within 9.
+  - **Not yet done in E1's scope:** the generator still builds only EM/EM (the spec doesn't choose machines until E2), and the front end still assumes `Hp = 4` (E3).
