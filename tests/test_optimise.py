@@ -634,7 +634,8 @@ def test_circuit_block_inserter_counts_leave_the_footprint_alone(extra):
 def test_plant_array_inserter_counts_leave_the_footprint_alone(extra):
     few = {"type": "plant_array", **extra, "near_inserters": 1, "hand_inserters": 1, "far_inserters": 1,
            "output_inserters": 1}
-    many = {**few, "near_inserters": 2, "hand_inserters": 2, "far_inserters": 4, "output_inserters": 2}
+    # 3 far inserters: an odd row's lone K holds 3, not 4 (plant_array.room_counts)
+    many = {**few, "near_inserters": 2, "hand_inserters": 2, "far_inserters": 3, "output_inserters": 2}
     assert _footprint(few) == _footprint(many)
 
 
