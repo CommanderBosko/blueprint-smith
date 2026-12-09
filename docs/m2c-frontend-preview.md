@@ -1,6 +1,6 @@
 # M2c E3: the front end for every case (preview, for the user's approval)
 
-Status: **awaiting approval** (drawn 2026-12-09). Nothing in E4-E7 is built until this is approved. The red block (4x4, two near items, band) stays byte-identical.
+Status: **approved by the user 2026-12-09** (drawings A–F as drawn, including the tight 3x3 variant, and the three refusals). Built so far: A, B, C and E (E4 and E5); D and F come with E7. The red block (4x4, two near items, band) stays byte-identical.
 
 Every drawing below was produced from tile placements, not by hand: the same placement rules, rendered, with an overlap check and a belt tracer that follows each input through belts, undergrounds and splitters to the start of every row's near and far belts. The same rules reproduce the **real generator's red front end (62 tiles) and the science block's (45 tiles) with zero differences**, so what's new is drawn in the same vocabulary as what's confirmed.
 

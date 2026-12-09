@@ -2,13 +2,14 @@
 ports and beacon counts, the sizing behind its defaults and notes, the optimiser's variants, one near item (green
 circuits) as well as two, the flow check with a mutation per technique, and harness runs of the default red block,
 an under-sized one and the optimiser's pick."""
+import math
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from draftsman.constants import Direction
 from draftsman.entity import new_entity
 
-from blueprint_smith import checks, effects, generators, harness, scope
+from blueprint_smith import checks, effects, generators, harness
 from blueprint_smith import optimise as opt
 from blueprint_smith.errors import BuildError, SpecError
 from blueprint_smith.evaluate import evaluate
@@ -119,7 +120,7 @@ def test_variants_are_the_solver_approved_inserter_counts():
 
 
 @pytest.mark.parametrize("request_", [
-    {"item": "iron-gear-wheel", "rate": 10}, {"item": RED, "rate": 0}, {"item": RED, "rate": 241},
+    {"item": "iron-ore", "rate": 10}, {"item": RED, "rate": 0}, {"item": RED, "rate": 241},
     {"item": RED, "rate": True},
 ])
 def test_no_variants_for_what_it_cannot_make(request_):
@@ -127,7 +128,7 @@ def test_no_variants_for_what_it_cannot_make(request_):
 
 
 @pytest.mark.parametrize("bad", [
-    {"item": "iron-gear-wheel"}, {"rate": 0}, {"rate": 300}, {"plants_per_row": 9}, {"east_beacon": "yes"},
+    {"item": "iron-ore"}, {"rate": 0}, {"rate": 300}, {"plants_per_row": 9}, {"east_beacon": "yes"},
     {"near_inserters": 3}, {"far_inserters": 0}, {"output_inserters": 3}, {"quality": "shiny"},
 ])
 def test_spec_errors(bad):
@@ -384,9 +385,9 @@ def test_check_flow_needs_the_role_tags(monkeypatch):
 
 
 @pytest.mark.parametrize("spec, message", [
-    ({"item": "iron-gear-wheel"}, "can't be built yet"),  # its only intermediate is smelted
+    ({"item": "iron-gear-wheel", "rate": 2}, None),  # its only intermediate is smelted: a furnace K (E5)
     ({"item": "wooden-chest"}, "wooden-chest"),  # not an item the scope covers
-    ({"item": SCIENCE, "intermediate": "copper-plate"}, "can't be built yet"),  # smelted
+    ({"item": SCIENCE, "intermediate": "copper-plate"}, None),  # smelted: a furnace K (E5)
     ({"item": SCIENCE, "intermediate": "stone"}, "isn't an intermediate"),
     ({"item": SCIENCE, "product_machine": pa.PLANT}, "no machines in"),  # the EM plant can't craft it
     ({"item": SCIENCE, "product_machine": "assembling-machine-2", "intermediate_machine": A3}, None),  # builds
@@ -405,14 +406,18 @@ def test_machine_and_intermediate_choices(spec, message):
 
 def test_skeletons_build_and_expand_into_the_solver_approved_tuples():
     skeletons = pa.skeletons({"item": SCIENCE, "rate": 240})
-    assert len(skeletons) == 4 and all(s.bound >= 0.98 * 240 for s in skeletons)
-    assert {s.spec.get("intermediate_machine", A3) for s in skeletons} == {A3, "assembling-machine-2"}
+    assert all(s.bound >= 0.98 * 240 for s in skeletons)
+    gears = [s for s in skeletons if s.spec.get("intermediate", "iron-gear-wheel") == "iron-gear-wheel"]
+    copper = [s for s in skeletons if s.spec.get("intermediate") == "copper-plate"]  # smelted in an electric furnace K
+    assert len(gears) == 4 and copper and len(gears) + len(copper) == len(skeletons)
+    assert {s.spec.get("intermediate_machine", A3) for s in gears} == {A3, "assembling-machine-2"}
+    assert {pa._parse(s.spec).geo.intermediate for s in copper} == {"electric-furnace"}  # K defaults to the one that can
     for s in skeletons:
         build(s.spec)  # the representative builds
         tunings = pa.expand(s)
         assert tunings and all(t.spec["near_inserters"] == t.counts[0] and t.spec["output_inserters"] == t.counts[3]
                                for t in tunings)
-    default = skeletons[0].spec
+    default = gears[0].spec
     assert default.keys() == {"type", "item", "rate", "plants_per_row", "east_beacon", "near_inserters",
                               "hand_inserters", "far_inserters", "output_inserters"}  # no machine keys: the defaults
 
@@ -420,7 +425,7 @@ def test_skeletons_build_and_expand_into_the_solver_approved_tuples():
 def test_the_optimiser_asks_the_plant_array_in_stages_and_the_circuit_block_alone_for_green():
     from blueprint_smith import generators
     assert "plant_array" in generators.SKELETONS and "plant_array" in generators.EXPANDERS
-    assert pa.skeletons({"item": "iron-gear-wheel", "rate": 10}) == []  # nothing this stage builds
+    assert pa.skeletons({"item": "iron-ore", "rate": 10}) == []  # nothing a recipe makes
     assert pa.skeletons({"item": SCIENCE, "rate": 10_000}) == []
     assert pa.skeletons({"item": SCIENCE, "rate": 240, "type": "circuit_block"}) == []
     assert pa.skeletons({"item": "no-such-item", "rate": 10}) == []
@@ -472,6 +477,7 @@ def test_broken_science_layout_is_rejected(monkeypatch, what):
 # --- two near items at any plant height, one item on both belts (M2c E4) ---------------------------------------
 
 A3 = "assembling-machine-3"
+A1, EF = "assembling-machine-1", "electric-furnace"
 POLE = {"type": "plant_array", "item": "big-electric-pole", "rate": 30, "intermediate": "copper-cable",
         "product_machine": A3, "intermediate_machine": A3}  # two near items (iron stick, steel plate) at 3x3
 PIPE = {"type": "plant_array", "item": "pipe-to-ground", "rate": 40, "product_machine": A3, "intermediate_machine": A3}
@@ -572,6 +578,78 @@ FRONT_ENDS = {
 ..v...>.
 ........
 """),
+    "B: band, no near item, 3x3": (pa.Geo(EF, EF), 0, """
+>S......
+.Sv.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+........
+"""),
+    "E: band-less, one near item, 3x3": (pa.Geo(A1, A1), 1, """
+>S......
+.Sv...>.
+..D..>^.
+>>>>S^..
+..U.Sv..
+..v..v..
+..v..v..
+..v..v..
+..v..v..
+..v..v..
+..v..v..
+..v..v..
+..v..>v.
+..v...>.
+........
+"""),
+    "band-less, two near items, 3x3 (the tight shape without its tunnels)": (pa.Geo(A1, A1), 2, """
+>S......
+.Sv...>.
+..D.S>^<
+>>>>Sv.^
+.....DS^
+>>>>>>Sv
+..U..U.v
+..v..v.v
+..v..v.v
+..v..v.v
+..v..v.v
+..v..v.v
+..v..>v<
+..v...>.
+........
+"""),
+    "band-less, no near item": (pa.Geo(A1, A1), 0, """
+>S......
+.Sv.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+..v.....
+........
+"""),
     "5x5, one near item": (FOUNDRY5, 1, """
 >S......
 .Sv...>.
@@ -652,7 +730,6 @@ def test_one_item_on_both_belts_has_a_port_and_a_rate_for_each():
     assert len(panels) == 2
     assert all(len(effects.modules_of(e)) == 4 for e in r.blueprint.entities if e.name == A3)
     assert {m.name for e in r.blueprint.entities if e.name == A3 for m in effects.modules_of(e)} == {"speed-module-3"}
-    assert pa._unbuilt(scope.check_in_scope("pipe-to-ground", "pipe")) is None
 
 
 def test_the_sizing_knows_what_limits_pipe_to_ground():
@@ -773,3 +850,149 @@ def test_the_optimiser_picks_a_passing_red_block(runs):  # `runs` only to skip w
     assert found.winner is not None
     assert found.winner.spec["type"] == "plant_array"
     assert found.winner.evaluation.verdict.passed
+
+
+# --- no near items, furnaces and blocks with no beacons (M2c E5) -----------------------------------------------------
+STEELS = {"type": "plant_array", "item": "steel-plate", "rate": 36, "product_machine": EF,
+         "intermediate_machine": EF}  # plan row 3: no near item, furnaces both, a band
+FIRST = {"type": "plant_array", "item": SCIENCE, "rate": 2, "product_machine": A1,
+         "intermediate_machine": A1}  # plan row 1: assembler 1 takes no beacons, so no band
+ENGINE = {"type": "plant_array", "item": "engine-unit", "rate": 48, "intermediate": "steel-plate",
+          "product_machine": A3, "intermediate_machine": EF}  # plan row 4: two near items, a furnace K
+BARE_TWO = {**POLE, "rate": 2, "product_machine": A1, "intermediate_machine": A1}  # two near items, no band
+
+
+def test_a_furnace_plant_carries_no_recipe_and_is_found_by_its_tags():
+    """F13: a furnace picks its recipe from what is put in, so the generator tags what each plant is and check_flow reads
+    the tags; the pipeline strips them again, so the string holds no trace."""
+    raw, _, _ = pa.plant_array(STEELS)
+    plants = [e for e in raw if e.name == EF]
+    assert {e.tags["bps_role"] for e in plants} == {"product", "intermediate"}
+    assert {e.tags["bps_recipe"] for e in plants} == {"steel-plate", "iron-plate"}
+    assert not any(getattr(e, "recipe", None) for e in plants)
+    r = build(STEELS)
+    built = [e for e in r.blueprint.entities if e.name == EF]
+    assert len(built) == len(plants) == 12 and not any(e.tags for e in r.blueprint.entities)
+    # both recipes take productivity, so productivity-3 fills the two slots
+    assert {m.name for e in built for m in effects.modules_of(e)} == {"productivity-module-3"}
+    assert all(len(effects.modules_of(e)) == 2 for e in built)
+
+
+def test_no_near_item_means_one_input_and_no_near_belts_or_inserters():
+    raw, notes, ports = pa.plant_array(STEELS)
+    assert [(p.role, p.item) for p in ports] == [("input", "iron-ore"), ("output", "steel-plate")]
+    geo = pa.Geo(EF, EF)
+    assert not [e for e in raw if e.name == pa.BELT and _at(e)[1] in (pa.NEAR_Y, geo.mirror(pa.NEAR_Y))
+                and _at(e)[0] >= pa.M_X]  # no near belts (the far column crosses their rows at x = -6)
+    assert not [e for e in raw if e.name == pa.BELT and _at(e)[0] in (pa.M_X, pa.M_X - 1, pa.M_X + 1)
+                and pa.NEAR_Y <= _at(e)[1] <= geo.mirror(pa.NEAR_Y)]  # no risers, no side-loading belts
+    assert not [n for n in notes if "near belt" in n or n.startswith("WARNING")]
+    assert not [e for e in raw if e.name == pa.INSERTER and math.floor(e.pickup_position.y) in (pa.NEAR_Y, geo.mirror(pa.NEAR_Y))]
+
+
+def test_a_spec_cannot_ask_for_near_inserters_when_there_is_no_near_item():
+    with pytest.raises(SpecError, match="has none"):
+        build({**STEELS, "near_inserters": 1})
+
+
+def test_a_block_with_no_beacons_shares_one_output_belt():
+    """Drawing E: assembler 1 takes no beacons (F24), so there's no band, no east merge and no lane reset; row A's
+    inserters drop on the shared belt's far lane and row B's on its near one."""
+    geo = pa.Geo(A1, A1)
+    assert not geo.banded and geo.out_b_y == geo.out_y == geo.merge_y == 4
+    raw, notes, ports = pa.plant_array(FIRST)
+    assert not [e for e in raw if e.name == pa.BEACON] and not [e for e in raw if e.name == pa.SPLITTER and _at(e)[0] > 0]
+    belt = sorted(_at(e)[0] for e in raw if e.name == pa.BELT and _at(e)[1] == geo.out_y and _at(e)[0] >= 0)
+    assert belt == list(range(belt[0], belt[-1] + 1))  # one unbroken belt
+    outs = [e for e in raw if e.name == pa.INSERTER and math.floor(e.drop_position.y) == geo.out_y]
+    assert {_at(e)[1] for e in outs} == {geo.out_in_y, geo.mirror(geo.out_in_y)}  # one inserter row each side
+    (out,) = [p for p in ports if p.role == "output"]
+    assert out.tile == (belt[-1], geo.out_y) and belt[-1] == max(_at(e)[0] for e in outs)  # it ends at the last inserter
+    assert any("no beacons" in n for n in notes) and not [n for n in notes if n.startswith("WARNING")]
+    build(FIRST)  # the pipeline's own ends (panels, the output's lane balancer) fit after it
+
+
+def test_a_beaconless_block_has_no_east_pole_or_east_beacon():
+    row = pa.row_layout(4, pa.Geo(A1, A1))
+    assert pa.pole_columns(row, pa.Geo(A1, A1))[-1] < row.end and pa.pole_columns(row, pa.Geo(A3, A3))[-1] == row.end + 1
+    with pytest.raises(SpecError, match="needs a beacon band"):
+        build({**FIRST, "east_beacon": True})
+
+
+def test_a_bare_spec_keeps_its_old_meaning_and_smelted_intermediates_are_asked_for():
+    """Before furnaces could be built a bare science spec meant gears; it still does. The optimiser tries every pair."""
+    pair, geo = pa._choose(SCIENCE)
+    assert (pair.intermediate, geo) == ("iron-gear-wheel", pa.Geo(A3, A3))
+    pair, geo = pa._choose(SCIENCE, "copper-plate")
+    assert (pair.intermediate, geo) == ("copper-plate", pa.Geo(A3, EF))
+    pair, geo = pa._choose("iron-gear-wheel")  # its only intermediate is smelted: a furnace K, an assembler P
+    assert (pair.intermediate, geo.intermediate) == ("iron-plate", EF)
+    assert pa._choose("steel-plate")[1] == pa.Geo(EF, EF)
+
+
+def test_two_near_items_with_a_furnace_k_build_at_3x3():
+    """Plan row 4: engine units from gears and pipes beside a steel-plate furnace."""
+    r = build(ENGINE)
+    inputs = {p.item: p for p in r.ports if p.role == "input"}
+    assert set(inputs) == {"iron-plate", "iron-gear-wheel", "pipe"}
+    assert len({p.tile for p in inputs.values()}) == 3 and {p.tile[0] for p in inputs.values()} == {0}  # three belts, west edge
+    assert not [n for n in r.notes if n.startswith("WARNING")]
+    assert {e.name for e in r.blueprint.entities if e.name in (A3, EF)} == {A3, EF}
+
+
+def test_two_near_items_without_a_band_build_with_straight_runs():
+    build(BARE_TWO)
+    raw, _, _ = pa.plant_array(BARE_TWO)
+    assert not [e for e in raw if e.name == pa.BEACON]
+    # the only undergrounds are the two hops (far item, first near item) at the top, none under a band
+    assert sorted(_at(e) for e in raw if e.name == pa.UNDERGROUND) == [(-6, -1), (-6, 3), (-3, 1), (-3, 3)]
+
+
+BARE_MUTATIONS = [
+    (_drop((-3, 5)), "near input 1 at (-8, 0): nothing at (-3, 5) to take the items from (-3, 4)"),
+    (_drop((-1, 5)), "near input 2 at (-8, 2): nothing at (-1, 5) to take the items from (-1, 4)"),
+    (_drop((-6, 7), name=pa.BELT), "the far input at (-8, -3): nothing at (-6, 7) to take the items from (-6, 6)"),
+]
+
+
+@pytest.mark.parametrize("mutate, message", BARE_MUTATIONS)
+def test_a_broken_beaconless_front_end_is_rejected(monkeypatch, mutate, message):
+    _mutated(monkeypatch, mutate)
+    with pytest.raises(BuildError) as err:
+        build(BARE_TWO)
+    assert any(message in p for p in err.value.problems), err.value.problems
+
+
+NO_NEAR_MUTATIONS = [
+    (_drop((-6, 5)), "the far input at (-8, -3): nothing at (-6, 5) to take the items from (-6, 4)"),
+    (_turn((-6, 8), E), "the far input at (-8, -3): nothing at (-5, 8)"),
+    (_add(pa.BELT, (-8, 0), E), "the array needs its far input at (-8, -3) and 0 near input(s) at x=-8"),
+]
+
+
+@pytest.mark.parametrize("mutate, message", NO_NEAR_MUTATIONS)
+def test_a_broken_front_end_with_no_near_item_is_rejected(monkeypatch, mutate, message):
+    _mutated(monkeypatch, mutate)
+    with pytest.raises(BuildError) as err:
+        build(STEELS)
+    assert any(message in p for p in err.value.problems), err.value.problems
+
+
+def test_a_turned_belt_on_the_shared_output_is_rejected(monkeypatch):
+    geo = pa.Geo(A1, A1)
+    _mutated(monkeypatch, _turn((6, geo.out_y), S))
+    with pytest.raises(BuildError) as err:
+        build(FIRST)
+    assert any("on the output belt must flow east" in p for p in err.value.problems), err.value.problems
+
+
+def test_a_furnace_block_with_a_missing_hand_off_is_rejected(monkeypatch):
+    """The role tags are what check_flow reads for a furnace: without its hand-off inserters a steel plant has no
+    iron plates coming in."""
+    raw, _, _ = pa.plant_array(STEELS)
+    hands = [e for e in raw if e.name == pa.INSERTER and 0 <= _at(e)[1] < 3 and math.floor(e.pickup_position.x) != math.floor(e.drop_position.x)]
+    assert hands
+    _mutated(monkeypatch, lambda es: es.__setitem__(slice(None), [e for e in es if e not in hands]))
+    with pytest.raises(BuildError) as err:
+        build(STEELS)
+    assert any("has no inserter moving items from intermediate plant to product plant" in p for p in err.value.problems)

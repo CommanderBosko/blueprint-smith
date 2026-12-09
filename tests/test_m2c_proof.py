@@ -11,8 +11,10 @@ from blueprint_smith.evaluate import evaluate
 from blueprint_smith.pipeline import build
 
 SCIENCE = "automation-science-pack"
+A1 = "assembling-machine-1"
 A2 = "assembling-machine-2"
 A3 = "assembling-machine-3"
+EF = "electric-furnace"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -30,14 +32,30 @@ def _lanes(found):
 
 @pytest.mark.harness
 def test_done_test_240_science_a_second_passes_in_the_harness():
-    """The milestone's done test: `optimise {"item": "automation-science-pack", "rate": 240}`. Eight assembler 3 a row
-    with gears in assembler 3s (the assembler 2s block on output at this rate), 1 inserter on every link, 244.7/s
-    measured with both lanes full."""
-    found = opt.optimise({"item": SCIENCE, "rate": 240})
+    """The milestone's done test: `optimise {"item": "automation-science-pack", "rate": 240}`, with the gear wheels made
+    in the block (E2's pick): eight assembler 3 a row with gears in assembler 3s (the assembler 2s block on output at
+    this rate), 1 inserter on every link, 244.7/s measured with both lanes full. It takes copper and iron plates."""
+    found = opt.optimise({"item": SCIENCE, "rate": 240, "intermediate": "iron-gear-wheel"})
     assert found.winner is not None
     spec = found.winner.spec
     assert spec["type"] == "plant_array" and spec["item"] == SCIENCE and spec["plants_per_row"] == 8
     assert "product_machine" not in spec  # the default pair, assembler 3 for both
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 240
+    assert o.lane_rates == pytest.approx([120, 120], rel=0.02)
+    assert {p.item for p in found.winner.built.ports if p.role == "input"} == {"copper-plate", "iron-plate"}
+
+
+@pytest.mark.harness
+def test_done_test_240_science_with_the_optimiser_free_to_smelt_passes_too():
+    """E5 lets a furnace be the intermediate machine, so the unconstrained request also finds copper plates smelted in
+    the block from copper ore, with the gear wheels brought in. It ties on footprint (60x19) and is ahead on the power
+    estimate, so it's the pick: 244.95/s with both lanes full. Whichever wins, it must pass and fill both lanes."""
+    found = opt.optimise({"item": SCIENCE, "rate": 240})
+    assert found.winner is not None
+    spec = found.winner.spec
+    assert spec["item"] == SCIENCE and spec["plants_per_row"] == 8
     assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
     o = _lanes(found)
     assert o.produced_rate >= 0.98 * 240
@@ -97,3 +115,49 @@ def test_row_5_pipe_to_ground_with_iron_plate_on_both_belts_passes_in_the_harnes
     assert o.produced_rate >= 0.98 * 40
     inputs = [p for p in found.winner.built.ports if p.role == "input"]
     assert [p.item for p in inputs] == ["iron-plate", "iron-plate"]
+
+
+@pytest.mark.harness
+def test_row_1_science_in_assembler_1s_has_no_beacons_and_passes_in_the_harness():
+    """Plan row 1: assembler 1 takes no beacons, so there's no band and the rows share one output belt. 4 a row, 2.0/s
+    crafted (3 a row make 1.5), one lane each. At this low rate the sink also drains a start-up backlog of about 50 packs
+    on the stacked output belt (delivered 2.56/s over the 100 s window, 2.13/s over 300 s, exactly 2.0/s without
+    belt stacking), so the lanes read 1.28 each; the verdict judges crafted output, and so does this."""
+    found = opt.optimise({"item": SCIENCE, "rate": 2, "product_machine": A1, "intermediate_machine": A1})
+    assert found.winner is not None
+    assert found.winner.spec["plants_per_row"] == 4
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    assert not [e for e in found.winner.built.blueprint.entities if e.name == "beacon"]
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 2
+    assert o.lane_rates[0] == pytest.approx(o.lane_rates[1], rel=0.02) and sum(o.lane_rates) >= 0.98 * 2  # one each
+
+
+@pytest.mark.harness
+def test_row_3_steel_in_electric_furnaces_has_no_near_item_and_passes_in_the_harness():
+    """Plan row 3: steel from iron ore through two electric furnaces, no near item. The product furnaces run at about
+    70-75% (one K makes less iron than two P could eat): 37.08/s measured, lanes 18.7/18.7."""
+    found = opt.optimise({"item": "steel-plate", "rate": 36, "intermediate": "iron-plate", "product_machine": EF,
+                          "intermediate_machine": EF})
+    assert found.winner is not None
+    assert found.winner.spec["plants_per_row"] == 4
+    assert [p.item for p in found.winner.built.ports if p.role == "input"] == ["iron-ore"]
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 36
+    assert o.lane_rates == pytest.approx([18, 18], rel=0.05)
+
+
+@pytest.mark.harness
+def test_row_4_engine_units_over_a_steel_furnace_pass_in_the_harness():
+    """Plan row 4: assembler 3 engine units beside an electric furnace that makes the steel, two near items (gears,
+    pipes) at 3x3 (the tight front end) and a different machine for K: 49.44/s measured, lanes 24.8/24.7."""
+    found = opt.optimise({"item": "engine-unit", "rate": 48, "intermediate": "steel-plate", "product_machine": A3,
+                          "intermediate_machine": EF})
+    assert found.winner is not None
+    assert found.winner.spec["plants_per_row"] == 4
+    assert {p.item for p in found.winner.built.ports if p.role == "input"} == {"iron-plate", "iron-gear-wheel", "pipe"}
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 48
+    assert o.lane_rates == pytest.approx([24, 24], rel=0.05)
