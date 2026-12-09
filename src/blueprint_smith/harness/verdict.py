@@ -9,6 +9,10 @@ sets the pace, so spare capacity shows as blocked rather than idle, and its buff
 than jamming anything (user, 2026-10-12). Unpowered time isn't judged either: power is never short in the
 user's save, so it's only reported.
 
+A block whose output lanes are both full and moving isn't judged on blocking either (user, 2026-12-09): it makes a
+little more than its belt carries, so its last plants wait for room on the belt. That is slack, and it grows with the
+measurement time (2.4% of the harness's early window, 15-17% in steady state for the 240/s science block).
+
 Fuel is the exception to "idle isn't judged" (user, 2026-12-08, amending P2): the harness feeds a burner's fuel
 without limit, so any tick of `no_fuel` means the layout doesn't deliver it, not that the machine had spare
 capacity. A machine the harness reports as electric (`burner` false) can't trip it. Every burner is judged,
@@ -33,6 +37,10 @@ DELIVERY_MIN = 0.8
 # (16 for a researched legendary stack inserter: 4-7 items of "growth" that didn't build over 6x the window, user,
 # 2026-10-12), and never less than GROWTH_MAX (the M1 furnaces' inserters take 1-3).
 GROWTH_MAX = 3
+# An output whose lanes each carry at least this share of what a lane can is full and moving (user, 2026-12-09: "if the
+# lanes are moving and full, that's acceptable"). The 5% blocked bar doesn't apply then: the belt is the limit, and
+# the machines that can't unload onto it are slack, not a jam. It's the same share as the output bar's rate_min.
+LANE_FULL = 0.98
 # A burner out of fuel for more ticks than this over the window fails the run (user, 2026-12-08): none are allowed.
 NO_FUEL_MAX = 0
 
@@ -87,6 +95,19 @@ def out_of_fuel_ticks(m: MachineMeasure) -> int:
     return 0 if m.burner is False else m.statuses.get("no_fuel", 0)
 
 
+def lanes_full(o: OutputMeasure) -> bool:
+    """Both lanes of the output belt carry at least LANE_FULL of what a lane can. False when the capacity is unknown,
+    when fewer than two lanes were read (a belt with one lane full isn't a full belt), or when it wasn't measured."""
+    cap = o.lane_capacity
+    return bool(o.measured and cap and len(o.lane_rates) >= 2 and all(x >= LANE_FULL * cap - EPS for x in o.lane_rates))
+
+
+def output_is_the_limit(outputs: list[OutputMeasure]) -> bool:
+    """Every output's belt is full and moving, so a machine blocked on output is waiting for the belt, not jammed.
+    With several outputs a machine could be feeding any of them, so all must be full."""
+    return bool(outputs) and all(lanes_full(o) for o in outputs)
+
+
 def feeds_only_machines(m: MachineMeasure) -> bool:
     """Every inserter unloading `m` drops into another machine (user, 2026-10-12: not judged on blocking)."""
     return bool(m.unloads) and set(m.unloads) == {"machine"}
@@ -135,12 +156,13 @@ def judge(result: HarnessResult, *, rate_min: float = 0.98, blocked_max: float =
                             f"the output port")
 
     window = result.ticks.get("window", 0)
+    belt_is_full = output_is_the_limit(result.outputs)
     for m in result.machines:
         if m.output_growth > growth_max(m) and not feeds_only_machines(m):
             problems.append(f"{_where(m)}: output backing up, {m.output_growth} more items waiting in it than when "
                             f"the window opened")
         x = share(m, BLOCKED, window)
-        if x > blocked_max + EPS and not feeds_only_machines(m):
+        if x > blocked_max + EPS and not feeds_only_machines(m) and not belt_is_full:
             problems.append(f"{_where(m)}: blocked on output {x:.1%} of the window (needs <= {_pct(blocked_max)}), "
                             f"mostly {_most(m, BLOCKED)}")
         if out_of_fuel_ticks(m) > NO_FUEL_MAX:
@@ -151,7 +173,7 @@ def judge(result: HarnessResult, *, rate_min: float = 0.98, blocked_max: float =
     if result.power.harness_linked is False:
         problems.append("power: the harness power source isn't on the blueprint's electric network")
 
-    return Verdict(passed=not problems, problems=problems, summary=_summary(result))
+    return Verdict(passed=not problems, problems=problems, summary=_summary(result, blocked_max))
 
 
 def _utilisation_line(u: Utilisation) -> str:
@@ -163,7 +185,7 @@ def _utilisation_line(u: Utilisation) -> str:
             f"mean {u.working_mean:.1%}")
 
 
-def _summary(r: HarnessResult) -> list[str]:
+def _summary(r: HarnessResult, blocked_max: float = 0.05) -> list[str]:
     lines = []
     for o in r.outputs:
         if not o.measured:
@@ -185,6 +207,8 @@ def _summary(r: HarnessResult) -> list[str]:
         if fed:
             line += f"; {len(fed)} feeding only machines, blocked up to {max(fed):.1%}, not judged on it"
         lines.append(line)
+        if output_is_the_limit(r.outputs) and x > blocked_max + EPS:
+            lines.append("output lanes full and moving: the belt is the limit, so blocked on output isn't judged")
         lines += [_utilisation_line(u) for u in utilisation(r.machines)]
         burners = [m for m in r.machines if m.burner]
         if burners:

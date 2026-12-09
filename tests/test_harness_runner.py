@@ -222,7 +222,7 @@ def test_parse_fixture_result():
     r = parse_result(load_fixture(), IRON_PORTS, warmup_ticks=7200, window_ticks=3600, wall={"create": 1.7})
     assert r.build == BuildStatus(0, 0, [])  # errors came as {}
     assert r.ticks == {"warmup": 7200, "window": 3600}
-    assert r.outputs == [OutputMeasure("iron-plate", 15.0, 900, 15.0, [7.566666666666666, 7.55])]
+    assert r.outputs == [OutputMeasure("iron-plate", 15.0, 900, 15.0, [7.566666666666666, 7.55], lane_capacity=7.5)]
     assert len(r.machines) == 3
     assert r.machines[1] == MachineMeasure("electric-furnace", (3.5, 4.5), 0.99,
                                            {"working": 3564, "no_ingredients": 36})
@@ -248,7 +248,7 @@ def test_parse_normalises_empty_tables_written_as_objects():
             "power": {"harness_linked": False, "other_networks": [7, 9]}}
     r = parse_result(data, IRON_PORTS)
     assert r.build.errors == ["a", "b"]
-    assert r.outputs == [OutputMeasure("iron-plate", 15.0, 100, 10.0, [])]  # unnamed: the first output port
+    assert r.outputs == [OutputMeasure("iron-plate", 15.0, 100, 10.0, [], lane_capacity=7.5)]  # unnamed: the first output port
     assert r.machines == [MachineMeasure("assembling-machine-2", (1.5, 2.5), 0.0, {})]
     assert r.power == PowerMeasure(False, 0, 2)
 

@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..ratios import belt_lane_capacity
 from .server import find_server
 
 MOD_DIR = Path(__file__).parent / "mod"
@@ -48,6 +49,9 @@ class OutputMeasure:
     # items/s the machines crafted (finished crafts plus progress). Unlike `rate`, it doesn't alias with
     # furnaces that finish in step. None: not reported.
     produced_rate: float | None = None
+    # items/s one lane of the output port's belt carries at the port's stack. None: not known (a port the result has
+    # no entry for, or a result built by hand). The verdict reads it to tell a full belt from a jam.
+    lane_capacity: float | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +197,13 @@ def _port_get(port, name: str):
         d = PORT_DEFAULTS[name]
         return port.get(name, d) if isinstance(port, dict) else getattr(port, name, d)
     return port[name] if isinstance(port, dict) else getattr(port, name)
+
+
+def _lane_capacity(port) -> float | None:
+    """Items/s one lane of `port`'s belt carries at the port's stack; None without a port."""
+    if port is None:
+        return None
+    return belt_lane_capacity(str(_port_get(port, "belt"))) * int(_port_get(port, "stack"))
 
 
 def port_table(port) -> dict:
@@ -432,7 +443,8 @@ def _parse(data, ports, warmup_ticks, window_ticks, wall, run_dir) -> HarnessRes
             item=str(item or (_port_get(port, "item") if port is not None else "?")),
             target=float(target), count=count, rate=rate,
             lane_rates=[float(x) for x in _list(o.get("lane_rates"))],
-            produced_rate=_float(o.get("produced_rate"))))
+            produced_rate=_float(o.get("produced_rate")),
+            lane_capacity=_lane_capacity(port)))
     outputs += [OutputMeasure(str(_port_get(p, "item")), float(_port_get(p, "rate")), 0, 0.0, [], measured=False)
                 for p in out_ports]
 
