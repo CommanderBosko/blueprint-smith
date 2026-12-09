@@ -67,7 +67,7 @@ INTERMEDIATES = {"advanced-circuit": "copper-cable", "electronic-circuit": "copp
 # the machines this stage builds arrays from, in the order a spec that names none prefers: they take modules and
 # beacons, and craft by recipe. P and K must be the same size (mixed rows come with E6); furnaces, burners and the
 # foundry come later
-BUILT = (PLANT, "assembling-machine-3", "assembling-machine-2", "assembling-machine-1", "electric-furnace")
+BUILT = (PLANT, "assembling-machine-3", "assembling-machine-2", "assembling-machine-1", "electric-furnace", "foundry")
 # a plant's tags, for the generator's own checks: furnaces carry no recipe (F13), so what a machine is can't be read
 # from its prototype. The pipeline drops them from the string (pipeline.GENERATOR_TAG)
 ROLE, RECIPE_TAG = "bps_role", "bps_recipe"
@@ -127,6 +127,11 @@ class Geo:
         """Whether a beacon band is laid: only when P or K takes beacon effects (F24: assembler 1 and the burner
         furnaces don't). Without one the two rows share a single output belt (E3, drawing E)."""
         return machines.info(self.product).takes_beacons or machines.info(self.intermediate).takes_beacons
+
+    @property
+    def east_ok(self) -> bool:
+        """Whether the east beacon (beside the row's last plant, always a P) can reach anything."""
+        return machines.info(self.product).takes_beacons
 
     @property
     def band_y(self) -> int:  # the beacon band's top row
@@ -206,11 +211,16 @@ def row_layout(n: int, geo: Geo = GEO) -> Row:
 
 
 def band(row: Row, geo: Geo = GEO) -> list[int]:
-    """The shared beacon row's columns: every 3 tiles from over the front end until the last P has 4 (F24)."""
+    """The shared beacon row's columns: every 3 tiles from over the front end until the last P has 4 (F24), less any
+    that reach no machine taking beacon effects (the first plant of a short row may be a K that is shorter than P, and
+    a P that takes none has nothing beside it to reach)."""
     if not geo.banded:
         return []
     last = max(row.products) + geo.wp - 1 + 3  # a beacon may start 2 tiles of gap past a machine's east edge
-    return list(range(WEST_BEACON_X, last + 1, BEACON_SIZE))
+    taking = [(x, m) for xs, m in ((row.products, geo.product), (row.intermediates, geo.intermediate))
+              if machines.info(m).takes_beacons for x in xs]
+    return [bx for bx in range(WEST_BEACON_X, last + 1, BEACON_SIZE)
+            if any(_reaches(bx, geo.band_y, x, ROW_Y, m) for x, m in taking)]
 
 
 def _reaches(bx: int, by: int, px: int, py: int, machine: str) -> bool:
@@ -226,7 +236,7 @@ def _reaches(bx: int, by: int, px: int, py: int, machine: str) -> bool:
 
 def beacon_counts(row: Row, east_beacon: bool, geo: Geo = GEO) -> tuple[dict[int, int], dict[int, int]]:
     """Beacons reaching each P and each K of row A (row B mirrors it): {left column: count}."""
-    beacons = [(x, geo.band_y) for x in band(row, geo)] + ([(row.end, ROW_Y)] if east_beacon and geo.banded else [])
+    beacons = [(x, geo.band_y) for x in band(row, geo)] + ([(row.end, ROW_Y)] if east_beacon and geo.east_ok else [])
 
     def n(px, machine):
         return sum(_reaches(bx, by, px, ROW_Y, machine) for bx, by in beacons)
@@ -333,7 +343,8 @@ def _recipe(pair: scope.Pair) -> Recipe:
 
 def _geos(pair: scope.Pair, product_machine=None, intermediate_machine=None) -> list[Geo]:
     """The machine pairs `pair` can be built with, in `BUILT`'s order, narrowed to the machines a request names: both
-    craft their recipe and have the same size, and two near items need plants at least 3 tall."""
+    craft their recipe, K is no taller than P (a taller K would run into the output rows; a shorter one is top-aligned
+    and runs unbeaconed past one row, plan finding 11), and two near items need plants at least 3 tall."""
     out = []
     for p in BUILT:
         for k in BUILT:
@@ -342,7 +353,7 @@ def _geos(pair: scope.Pair, product_machine=None, intermediate_machine=None) -> 
             if not (machines.capable(p, pair.recipe) and machines.capable(k, pair.intermediate_recipe)):
                 continue
             ip, ik = machines.info(p), machines.info(k)
-            if (ip.width, ip.height) != (ik.width, ik.height):
+            if ik.height > ip.height:
                 continue
             if len(pair.near) == 2 and ip.height < 3:  # the front end for two near items needs plants 3 tall or more
                 continue
@@ -377,7 +388,7 @@ def _choose(item, intermediate=None, product_machine=None, intermediate_machine=
     named = ", ".join(f"{k}={v!r}" for k, v in (("product_machine", product_machine),
                                                  ("intermediate_machine", intermediate_machine)) if v)
     raise SpecError(f"no machines in {', '.join(BUILT)} build {item!r} from {', '.join(tried)}"
-                    + (f" with {named}" if named else "") + " (P and K must be the same size and able to craft)")
+                    + (f" with {named}" if named else "") + " (P and K must be able to craft, and K no taller than P)")
 
 
 def recipe_for(item, intermediate=None) -> Recipe:
@@ -488,7 +499,7 @@ def _layouts(rate: float, quality: str, recipe: Recipe, geo: Geo = GEO):
     """(plants per row, east beacon) for every layout whose plants alone could pass, smallest first."""
     for n in range(1, 9):
         row = row_layout(n, geo)
-        for east in (False, True) if geo.banded else (False,):
+        for east in (False, True) if geo.east_ok else (False,):
             s = sizing(rate, quality, recipe, row, east, *room_counts(row, geo, bool(recipe.near)), geo=geo)  # as many as fit: the plants decide
             if s.bound >= MARGIN * rate - 1e-9 and not blocks(rate, s):
                 yield n, east
@@ -588,14 +599,13 @@ def _parse(spec: dict) -> Parsed:
                         f"stacked {BELT}), got {rate!r}")
     quality = spec.get("quality", "legendary")
     effects.quality_level(quality)  # raises SpecError for an unknown quality
-    smallest = next(_layouts(rate, quality, recipe, geo), (1, geo.banded))  # nothing passes: the smallest, with WARNINGs
+    smallest = next(_layouts(rate, quality, recipe, geo), (1, geo.east_ok))  # nothing passes: the smallest, with WARNINGs
     n = count(spec, "plants_per_row", smallest[0], 1, 8)
-    east = spec.get("east_beacon", smallest[1] if n == smallest[0] else geo.banded)
+    east = spec.get("east_beacon", smallest[1] if n == smallest[0] else geo.east_ok)
     if not isinstance(east, bool):
         raise SpecError(f"'east_beacon' must be true or false, got {east!r}")
-    if east and not geo.banded:
-        raise SpecError(f"'east_beacon' needs a beacon band, and neither {geo.product} nor {geo.intermediate} takes "
-                        f"beacons")
+    if east and not geo.east_ok:
+        raise SpecError(f"'east_beacon' needs a product plant that takes beacons, and {geo.product} doesn't")
     return Parsed(pair, recipe, geo, rate, quality, n, east, row_layout(n, geo))
 
 

@@ -161,3 +161,17 @@ def test_row_4_engine_units_over_a_steel_furnace_pass_in_the_harness():
     o = _lanes(found)
     assert o.produced_rate >= 0.98 * 48
     assert o.lane_rates == pytest.approx([24, 24], rel=0.05)
+
+
+@pytest.mark.harness
+def test_a_shorter_unbeaconed_k_under_an_em_plant_passes_in_the_harness():
+    """E6: electromagnetic plants (4x4) with assembler 3 cable plants (3x3) beside them. The band sits 2 tiles under P,
+    so K gets no beacons and is the limit (100% busy against P's 15%): 27.5/s measured for 20/s asked, 3 a row. At
+    full-lane rates the throttle is 0.01-0.12 (plan finding 12), so this is a low-rate proof."""
+    found = opt.optimise({"item": "advanced-circuit", "rate": 20, "product_machine": "electromagnetic-plant",
+                          "intermediate_machine": A3})
+    assert found.winner is not None
+    assert found.winner.evaluation.verdict.passed, "\n".join(found.winner.evaluation.verdict.problems)
+    o = _lanes(found)
+    assert o.produced_rate >= 0.98 * 20
+    assert o.lane_rates[0] == pytest.approx(o.lane_rates[1], rel=0.05)

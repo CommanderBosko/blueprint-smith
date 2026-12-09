@@ -391,7 +391,8 @@ def test_check_flow_needs_the_role_tags(monkeypatch):
     ({"item": SCIENCE, "intermediate": "stone"}, "isn't an intermediate"),
     ({"item": SCIENCE, "product_machine": pa.PLANT}, "no machines in"),  # the EM plant can't craft it
     ({"item": SCIENCE, "product_machine": "assembling-machine-2", "intermediate_machine": A3}, None),  # builds
-    ({"item": RED, "product_machine": pa.PLANT, "intermediate_machine": A3}, "same size"),  # 4x4 P over 3x3 K: E6
+    ({"item": RED, "product_machine": pa.PLANT, "intermediate_machine": A3}, None),  # 4x4 P over 3x3 K: E6
+    ({"item": RED, "product_machine": A3, "intermediate_machine": pa.PLANT}, "no taller than P"),  # K would hit the output
     ({"item": SCIENCE, "product_machine": "electric-furnace"}, "no machines in"),
     ({"item": SCIENCE, "product_machine": "stone-furnace"}, "no machines in"),
     ({"item": SCIENCE, "product_machine": "no-such-machine"}, "no machines in"),
@@ -915,7 +916,7 @@ def test_a_block_with_no_beacons_shares_one_output_belt():
 def test_a_beaconless_block_has_no_east_pole_or_east_beacon():
     row = pa.row_layout(4, pa.Geo(A1, A1))
     assert pa.pole_columns(row, pa.Geo(A1, A1))[-1] < row.end and pa.pole_columns(row, pa.Geo(A3, A3))[-1] == row.end + 1
-    with pytest.raises(SpecError, match="needs a beacon band"):
+    with pytest.raises(SpecError, match="takes beacons"):
         build({**FIRST, "east_beacon": True})
 
 
@@ -995,4 +996,62 @@ def test_a_furnace_block_with_a_missing_hand_off_is_rejected(monkeypatch):
     _mutated(monkeypatch, lambda es: es.__setitem__(slice(None), [e for e in es if e not in hands]))
     with pytest.raises(BuildError) as err:
         build(STEELS)
+    assert any("has no inserter moving items from intermediate plant to product plant" in p for p in err.value.problems)
+
+
+# --- a K shorter than its P (M2c E6) ----------------------------------------------------------------------------------
+MIXED = {"type": "plant_array", "item": RED, "rate": 20, "product_machine": pa.PLANT, "intermediate_machine": A3}
+
+
+def test_a_shorter_k_is_top_aligned_and_runs_unbeaconed():
+    """The band sits 2 tiles under P (F24), so a K one row shorter is out of reach of every beacon (plan finding 11)."""
+    geo = pa.Geo(pa.PLANT, A3)
+    assert (geo.hp, geo.hk) == (4, 3)
+    row = pa.row_layout(3, geo)
+    p_beacons, k_beacons = pa.beacon_counts(row, False, geo)
+    assert all(n >= 3 for n in p_beacons.values()) and set(k_beacons.values()) == {0}
+    raw, _, _ = pa.plant_array(MIXED)
+    ks = [e for e in raw if e.name == A3]
+    assert ks and {_at(e)[1] for e in ks if _at(e)[1] < 10} == {0}  # row A's K start on row A's first row
+    assert {m.name for e in ks for m in effects.modules_of(e)} == {"productivity-module-3"}
+    build(MIXED)
+
+
+def test_the_band_drops_beacons_that_reach_nothing():
+    """When the row starts with a K that isn't beaconed, the west beacon would reach no machine."""
+    geo = pa.Geo(pa.PLANT, A3)
+    one = pa.row_layout(1, geo)  # K first, then P
+    assert one.intermediates[0] < one.products[0] and pa.WEST_BEACON_X not in pa.band(one, geo)
+    red = pa.row_layout(4)  # red keeps its whole band: every 3 tiles until the last P has 4
+    assert pa.band(red) == list(range(pa.WEST_BEACON_X, max(red.products) + pa.GEO.wp - 1 + 3 + 1, pa.BEACON_SIZE))
+    # and a P that takes none leaves only the beacons beside the K, with no east beacon
+    geo = pa.Geo(A1, A3)
+    assert not geo.east_ok and all(any(pa._reaches(bx, geo.band_y, k, 0, A3) for k in pa.row_layout(4, geo).intermediates)
+                                   for bx in pa.band(pa.row_layout(4, geo), geo))
+    with pytest.raises(SpecError, match="takes beacons"):
+        build({"type": "plant_array", "item": SCIENCE, "rate": 2, "product_machine": A1, "intermediate_machine": A3,
+               "east_beacon": True})
+
+
+@pytest.mark.parametrize("pair", [
+    (pa.PLANT, A3), (A3, EF), (A1, EF), (A3, A1),
+    ("foundry", A3),
+])
+def test_mixed_machine_rows_build_clean(pair):
+    product, middle = pair
+    item = {pa.PLANT: RED, A3: SCIENCE, A1: SCIENCE, "foundry": "fast-transport-belt"}[product]
+    spec = {"type": "plant_array", "item": item, "rate": 1, "product_machine": product, "intermediate_machine": middle}
+    if middle == EF:  # a smelting K: copper plate for science, steel for the engine
+        spec["intermediate"] = "copper-plate"
+    r = build(spec)
+    assert not [n for n in r.notes if n.startswith("WARNING: the block delivers")]
+
+
+def test_a_mixed_row_with_a_missing_hand_off_is_rejected(monkeypatch):
+    raw, _, _ = pa.plant_array(MIXED)
+    hands = [e for e in raw if e.name == pa.INSERTER and 0 <= _at(e)[1] < 3 and math.floor(e.pickup_position.x) != math.floor(e.drop_position.x)]
+    assert hands
+    _mutated(monkeypatch, lambda es: es.__setitem__(slice(None), [e for e in es if e not in hands]))
+    with pytest.raises(BuildError) as err:
+        build(MIXED)
     assert any("has no inserter moving items from intermediate plant to product plant" in p for p in err.value.problems)
