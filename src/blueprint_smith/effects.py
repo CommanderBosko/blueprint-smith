@@ -480,3 +480,45 @@ LEGENDARY_STACK_INSERTER = {
 # full stacked turbo belt 2 tiles out into a machine, measured on the headless 2.0.77 server (F29). Inserters on the
 # same machine edge add up.
 LEGENDARY_LONG_INSERTER = {"belt_to_machine": 13.33}
+
+# An inserter's hand holds at most the item's stack size, so the rates above are for items that stack to 16 or more (every
+# item but the few that stack to 1, 5 or 10, mostly products: cars, armour, wagons, machines). Measured the same way on a
+# 3x3 assembler 3 and a furnace-type machine, by the item's stack size (F31; tests/test_harness_m2c_primitives.py). The
+# rate is not the hand times a fixed swing rate: a stack of 5 swings slower than a stack of 10 (the swing waits on the
+# belt or the machine). No item stacks to 2-4 or 6-9, and rates only grow with the stack size, so a size between
+# measured ones takes the next one down.
+LEGENDARY_STACK_INSERTER_BY_STACK = {
+    1: {"belt_to_machine": 7.5, "machine_to_machine": 7.5, "machine_to_belt": 7.5},
+    5: {"belt_to_machine": 33.33, "machine_to_machine": 25.0, "machine_to_belt": 21.83},
+    10: {"belt_to_machine": 60.0, "machine_to_machine": 75.0, "machine_to_belt": 53.33},
+}
+# the long-handed inserter's hand is 4, so only an item that stacks to 1-3 slows it, and none stacks to 2 or 3
+LEGENDARY_LONG_INSERTER_BY_STACK = {1: {"belt_to_machine": 3.33}}
+FULL_STACK = 16  # a stack inserter's hand with everything researched: an item stacking to this much moves at LEGENDARY_STACK_INSERTER
+
+
+def _stack_size(stack_size: int) -> int:
+    if isinstance(stack_size, bool) or not isinstance(stack_size, int) or stack_size < 1:
+        raise SpecError(f"an item's stack size is a whole number from 1, got {stack_size!r}")
+    return stack_size
+
+
+def stack_inserter_rate(link: str, stack_size: int) -> float:
+    """Items/s one legendary stack inserter moves on `link` ("belt_to_machine", "mixed_belt_to_machine",
+    "machine_to_machine" or "machine_to_belt") for an item that stacks to `stack_size`: the measured rate for the
+    largest measured size not above it, or `LEGENDARY_STACK_INSERTER` from 16 up. A mixed belt of items that stack to
+    under 16 isn't measured (no recipe takes two such items from a belt): it moves what one item's belt does."""
+    if link not in LEGENDARY_STACK_INSERTER:
+        raise SpecError(f"unknown inserter link {link!r}; known: {', '.join(LEGENDARY_STACK_INSERTER)}")
+    if _stack_size(stack_size) >= FULL_STACK:
+        return LEGENDARY_STACK_INSERTER[link]
+    measured = LEGENDARY_STACK_INSERTER_BY_STACK[max(s for s in LEGENDARY_STACK_INSERTER_BY_STACK if s <= stack_size)]
+    return measured["belt_to_machine" if link == "mixed_belt_to_machine" else link]
+
+
+def long_inserter_rate(stack_size: int) -> float:
+    """Items/s one legendary long-handed inserter moves from a full belt 2 tiles out for an item that stacks to
+    `stack_size`: its hand is 4, so only a stack of 1-3 slows it."""
+    if _stack_size(stack_size) >= 4:
+        return LEGENDARY_LONG_INSERTER["belt_to_machine"]
+    return LEGENDARY_LONG_INSERTER_BY_STACK[1]["belt_to_machine"]

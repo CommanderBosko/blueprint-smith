@@ -414,3 +414,41 @@ def test_throttle_rejects_a_mismatched_pair():
         effects.throttle(k, k, "iron-plate")
     with pytest.raises(SpecError, match="no P"):
         effects.throttle(k, [], "iron-plate")
+
+
+# inserter rates by the item's stack size (measured in tests/test_harness_m2c_primitives.py)
+def test_stack_inserter_rates_follow_the_items_stack_size():
+    table = effects.LEGENDARY_STACK_INSERTER_BY_STACK
+    for size in (1, 5, 10):
+        for link in ("belt_to_machine", "machine_to_machine", "machine_to_belt"):
+            assert effects.stack_inserter_rate(link, size) == table[size][link]
+    # 16 and up is the hand the F28-F30 rates were measured with, whatever the stack size (20, 100, 200, 100000...)
+    for size in (16, 20, 100, 200, 100000):
+        for link, rate in effects.LEGENDARY_STACK_INSERTER.items():
+            assert effects.stack_inserter_rate(link, size) == rate
+    # no item stacks to 2-4 or 6-9 or 11-15: a size in between takes the next one down, since rates grow with it
+    assert effects.stack_inserter_rate("machine_to_belt", 7) == table[5]["machine_to_belt"]
+    assert effects.stack_inserter_rate("machine_to_belt", 15) == table[10]["machine_to_belt"]
+    assert effects.stack_inserter_rate("machine_to_belt", 3) == table[1]["machine_to_belt"]
+    # a mixed belt of small stacks isn't measured: it moves what a one-item belt does
+    assert effects.stack_inserter_rate("mixed_belt_to_machine", 5) == table[5]["belt_to_machine"]
+    assert effects.stack_inserter_rate("mixed_belt_to_machine", 50) == effects.LEGENDARY_STACK_INSERTER["mixed_belt_to_machine"]
+
+
+def test_long_inserter_rates_follow_the_items_stack_size():
+    assert effects.long_inserter_rate(1) == effects.long_inserter_rate(3) == 3.33
+    assert effects.long_inserter_rate(4) == effects.long_inserter_rate(5) == effects.long_inserter_rate(100) == 13.33
+    assert effects.long_inserter_rate(100) == effects.LEGENDARY_LONG_INSERTER["belt_to_machine"]
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, "5", None, True])
+def test_stack_sizes_must_be_whole_numbers(bad):
+    with pytest.raises(SpecError, match="stack size"):
+        effects.stack_inserter_rate("machine_to_belt", bad)
+    with pytest.raises(SpecError, match="stack size"):
+        effects.long_inserter_rate(bad)
+
+
+def test_unknown_inserter_links_raise():
+    with pytest.raises(SpecError, match="link"):
+        effects.stack_inserter_rate("belt_to_belt", 10)
