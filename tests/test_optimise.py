@@ -412,6 +412,25 @@ def test_a_skeleton_that_fails_whole_moves_the_search_to_the_next(monkeypatch):
     assert sorted(fake.labels) == ["3/1/2", "3/2/1", "4/1/1"]
 
 
+def test_a_skeleton_offered_twice_is_one_skeleton(monkeypatch):
+    hooks = _register_staged(monkeypatch, [_skeleton(3), _skeleton(4), _skeleton(3)])
+    built = _builds(monkeypatch)
+    found = opt.optimise(REQUEST, evaluator=Labelled(), jobs=1)
+    assert found.offered == 2 and len(found.skeletons) == 2 and hooks.expanded == [3]
+    assert _lengths(built) == [3, 4, 3]  # each representative once, then the winner's tuning
+
+
+def test_a_generator_with_skeletons_is_searched_in_stages_not_through_its_variants(monkeypatch):
+    """A type with both hooks is the generic generator: its variants (kept for direct callers) don't make it a
+    bespoke one, which would shut the staged search out."""
+    hooks = _register_staged(monkeypatch, [_skeleton(3)])
+    asked = []
+    monkeypatch.setitem(generators.VARIANTS, "toy_stage", lambda request: asked.append(request) or iter([{
+        "type": "toy_line", "length": 1}]))
+    found = opt.optimise(REQUEST, evaluator=Labelled(), jobs=1)
+    assert asked == [] and found.winner.spec["type"] == "toy_stage" and found.offered == 1 and hooks.expanded == [3]
+
+
 def test_every_skeleton_failing_means_no_winner(monkeypatch):
     hooks = _register_staged(monkeypatch, [_skeleton(3), _skeleton(4)])
     found = opt.optimise(REQUEST, evaluator=Labelled(failing_lengths={3, 4}), jobs=2)
@@ -669,7 +688,73 @@ def test_cli_prints_the_winner_and_the_report(tmp_path, monkeypatch, capsys):
     assert "  3x1 = 3 tiles, 0.00 MW, length=3: PASS (chosen)" in lines
     assert "4x1" not in err  # never ran
     assert "harness: iron-plate: line of 3" in lines and "toy line of 3" in lines
+    assert lines[lines.index("input belts:") + 1] == "  iron-plate: 60.0/s on turbo-transport-belt"  # the one input
+    assert not any(line.startswith("optimise: staged") for line in lines)  # the old path says nothing of skeletons
     assert json.loads(err.split("chosen spec:\n")[1].split("\nharness:")[0]) == {"type": "toy_line", "length": 3}
+
+
+def test_cli_lists_every_input_belt_even_two_of_one_item(tmp_path, monkeypatch, capsys):
+    """Two belts may carry the same item (M2c plan, finding 8), so the report goes by belt, not by item. An output is
+    no input, and a stacked belt says so."""
+    def three_inputs(spec):
+        entities, notes, ports = toy_line(spec)
+        for y in (3, 6):
+            entities += [new_entity("fast-transport-belt", tile_position=(x, y), direction=EAST)
+                         for x in range(spec["length"])]
+        ports += [Port("input", ITEM, "fast-transport-belt", (0, 3), EAST, 25.5, stack=4),
+                  Port("input", "copper-plate", "fast-transport-belt", (0, 6), EAST, 7.31)]
+        return entities, notes, ports
+
+    _register(monkeypatch, [3])
+    monkeypatch.setitem(generators.REGISTRY, "toy_line", three_inputs)
+    monkeypatch.setattr(cli, "evaluate", FakeHarness())
+    assert cli.main(["optimise", _request(tmp_path)]) == 0
+    lines = capsys.readouterr().err.splitlines()
+    at = lines.index("input belts:")
+    assert lines[at + 1:at + 4] == ["  iron-plate: 60.0/s on turbo-transport-belt",
+                                    "  iron-plate: 25.5/s on fast-transport-belt, stacked 4",
+                                    "  copper-plate: 7.3/s on fast-transport-belt"]
+    assert lines[at + 4] == "toy line of 3"  # the output port isn't listed: the notes follow
+
+
+def test_cli_reports_a_staged_search(tmp_path, monkeypatch, capsys):
+    _register_staged(monkeypatch, [_skeleton(4), _skeleton(3), _skeleton(2, bound=50.0)], {3: [(1, 2), (2, 1)]})
+    monkeypatch.setattr(cli, "evaluate", Labelled(failing_lengths={3}))
+    assert cli.main(["optimise", _request(tmp_path), "--jobs", "2", "--skeleton-runs", "1"]) == 0
+    out, err = capsys.readouterr()
+    lines = err.splitlines()
+    assert out == build({"type": "toy_stage", "length": 4, "a": 1, "b": 1, "label": "4/1/1"}).string + "\n"
+    # 3 tunings built (skeleton 3's two, then 4's one) and 2 run: the cap leaves one of 3's unrun
+    assert lines[0] == "optimise: 3 variant(s), 0 rejected, 2 harness run(s)"
+    assert lines[1] == ("optimise: staged, 3 skeleton(s) offered, 1 dropped unbuilt (solver bound under 98%, or a "
+                        "burner the request doesn't name), 2 built, 2 expanded and run")
+    assert sum("3x1 = 3 tiles" in line and "FAIL: 3/" in line for line in lines) == 1  # 1 run for skeleton 3, capped
+    assert any("4x1 = 4 tiles" in line and line.endswith("PASS (chosen)") for line in lines)
+    assert "input belts:" in lines
+
+
+def test_cli_names_both_caps_when_a_staged_search_leaves_variants_unrun(tmp_path, monkeypatch, capsys):
+    _register_staged(monkeypatch, [_skeleton(3)], {3: FIVE})
+    monkeypatch.setattr(cli, "evaluate", Labelled(failing_lengths={3}))
+    assert cli.main(["optimise", _request(tmp_path), "--skeleton-runs", "2", "--jobs", "1"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "nothing passed the harness; 3 built variant(s) not run (--max-runs or --skeleton-runs)" in err
+
+
+def test_cli_prints_a_note_about_a_tuning_of_another_footprint(tmp_path, monkeypatch, capsys):
+    _register_staged(monkeypatch, [_skeleton(3, grows=True)], {3: [(1, 3), (3, 1)]})
+    monkeypatch.setattr(cli, "evaluate", Labelled())
+    assert cli.main(["optimise", _request(tmp_path), "--jobs", "1"]) == 0
+    assert any(line.startswith("note: toy_stage: a tuning is 5x1, not its skeleton's 3x1") for line in
+               capsys.readouterr().err.splitlines())
+
+
+@pytest.mark.parametrize("option", ["--skeleton-runs", "--max-runs", "--jobs"])
+def test_cli_wants_a_positive_run_count(tmp_path, monkeypatch, capsys, option):
+    _register(monkeypatch, [2])
+    with pytest.raises(SystemExit) as e:
+        cli.main(["optimise", _request(tmp_path), option, "0"])
+    assert e.value.code == 2 and "must be at least 1" in capsys.readouterr().err
 
 
 def test_cli_writes_the_string_and_spec_to_files(tmp_path, monkeypatch, capsys):
@@ -713,3 +798,45 @@ def test_cli_exits_3_without_a_harness(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "evaluate", unavailable)
     assert cli.main(["optimise", _request(tmp_path)]) == 3
     assert "harness unavailable" in capsys.readouterr().err
+
+
+# --- the real flows (real server; skipped without one) -------------------------------------------------------------
+# The brief's regression rule: the red pick doesn't change, and the green pick stays circuit_block's 11x11 north layout
+# (12x14 with the output's lane balancer, P4), even once a generic generator can also make a green block.
+@pytest.fixture(scope="module")
+def server():
+    from blueprint_smith import harness
+    try:
+        harness.find_server()
+    except harness.HarnessUnavailable as e:
+        pytest.skip(f"no headless server: {e}")
+
+
+@pytest.mark.harness
+def test_red_circuits_still_pick_the_two_row_plant_array(server, tmp_path, capsys):
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"item": "advanced-circuit", "rate": 240}))
+    assert cli.main(["optimise", str(request)]) == 0
+    out, err = capsys.readouterr()
+    lines = err.splitlines()
+    (chosen,) = [line for line in lines if line.endswith("(chosen)")]
+    assert chosen.startswith("  45x21 = 945 tiles, ") and "plants_per_row=4 east_beacon=true" in chosen  # 42x21 + P4
+    spec = json.loads(err.split("chosen spec:\n")[1].split("\nharness:")[0])
+    assert spec["type"] == "plant_array" and spec["item"] == "advanced-circuit"
+    assert out == build(spec).string + "\n"
+    # the report names the belts to supply: copper, green circuits and plastic, one belt each
+    at = lines.index("input belts:")
+    assert sorted(line.split(":")[0].strip() for line in lines[at + 1:at + 4]) == [
+        "copper-plate", "electronic-circuit", "plastic-bar"]
+    assert any("advanced-circuit: 240." in line and "lanes 120.00/120.00" in line for line in lines)
+
+
+@pytest.mark.harness
+def test_green_circuits_still_pick_circuit_blocks_north_layout(server):
+    found = opt.optimise({"item": "electronic-circuit", "rate": 240})
+    w = found.winner
+    assert w is not None and w.evaluation.verdict.passed
+    assert w.spec["type"] == "circuit_block" and w.spec["copper"] == "north"
+    assert (w.width, w.height) == (12, 14)  # 11x11 and the output's lane balancer
+    (out,) = w.evaluation.result.outputs
+    assert out.produced_rate >= 0.98 * 240 and out.lane_rates == pytest.approx([120, 120], rel=0.02)
