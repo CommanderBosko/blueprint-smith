@@ -131,6 +131,7 @@ Better blueprints are the goal; ML is optional. Module and beacon counts come fr
   - Every in-scope recipe builds and passes the static checks.
   - The existing confirmed fixtures, the red pick and the green pick (`circuit_block`'s 11×11) don't change.
   - The user decides on the second layout from the comparison report, and signs off the readiness table.
+  - *Status 2026-12-09:* all of the above except the user's three are met on branch `v2-m2c`: the done test and proof rows 1–8 pass the harness, all 162 pairs build statically, the confirmed fixtures and the red and green picks are unchanged, and the comparison report (`docs/m2c-report.md`, from `blueprint-smith compare`) and the readiness table are written. Still the user's: the in-game check of the science pick, the second-layout decision and the readiness-table sign-off.
 
 ## Risks
 - **Running the server:** it needs its own write directory, and an unattended run needs a start-run-exit flow.
