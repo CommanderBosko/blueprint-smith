@@ -480,7 +480,7 @@ def test_the_foundrys_base_productivity_shows_in_its_crafts(runs):
     assert 2 * per_second(m.crafts) == pytest.approx(want.products["transport-belt"], rel=0.01)  # 2 belts a craft
 
 
-@pytest.mark.xfail(strict=True, reason="the harness result has no fuel counts, so a burner's coal use can't be measured "
+@pytest.mark.xfail(strict=True, raises=KeyError, reason="the harness result has no fuel counts, so a burner's coal use can't be measured "
                    "without a change to harness/mod/control.lua and runner.py (piece B's files)")
 def test_a_burners_fuel_use_is_measured(runs):
     """machines.fuel_rate says a working stone or steel furnace burns 0.0225 coal/s (90 kW over coal's 4 MJ), from
