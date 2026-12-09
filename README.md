@@ -10,7 +10,7 @@ Four generators work in-game:
 - `circuit_block`: 240 green circuits/s.
 - `plant_array`: 240.5 red circuits/s.
 
-`blueprint-smith optimise` turns a request like "240 green circuits/s" or "240 red circuits/s" into the smallest blueprint that passes the headless harness. CI lints and runs the full suite, harness included, on every push and PR. The next milestone, M2c, generalises `plant_array` to any non-fluid machine and any in-block intermediate made from one item. Its scope is confirmed in `docs/m2c-brief.md`, and its plan comes next. For detail, see `project-state.md`; for history, `session-summary.md`.
+`blueprint-smith optimise` turns a request like "240 green circuits/s" or "240 automation science/s" into the smallest blueprint that passes the headless harness. M2c, which generalises `plant_array` to any machine pair and any one-item in-block intermediate, is built on branch `v2-m2c` and passes the harness, but isn't confirmed in-game yet. For detail, see `project-state.md`; for history, `session-summary.md`.
 
 ## Features
 
@@ -19,7 +19,7 @@ Four generators work in-game:
   - `smelting_column`: electric furnaces with lane balancing, so both output lanes fill
   - `steel_column`: ore to steel, with iron furnaces feeding steel furnaces by direct insertion
   - `circuit_block`: green circuits from legendary electromagnetic plants. A cable plant feeds a circuit plant by direct insertion under shared beacons, filling both lanes of a stacked turbo belt (240/s). Copper comes in from the west (13×11) or the north (11×11).
-  - `plant_array`: a beaconed array of product plants in two mirrored rows. Each is fed by direct insertion from an intermediate plant beside it. Built for red circuits (240/s on a stacked turbo belt).
+  - `plant_array`: a beaconed array of product plants in two mirrored rows. Each is fed by direct insertion from an intermediate plant beside it. Built for red circuits (240/s on a stacked turbo belt), and on branch `v2-m2c` for any machine pair (assemblers, electric, stone and steel furnaces) and any intermediate made from one item.
 - Every blueprint gets a display panel showing each input's item, and a lane balancer after each belt output
 - Solver (`effects.py`): quality, modules, beacons, research, power and demand, matching Factorio 2.0.77's rounding
 - Every draftsman warning (overlap, unknown entity) fails the build
@@ -31,7 +31,7 @@ Four generators work in-game:
   - per-layout flow direction
 - Headless evaluation (`evaluate`, `build --evaluate`; research defaults to what each blueprint type needs): pastes the blueprint into a Factorio 2.0.77 headless server, feeds it (stacked belts too) and powers it, and fails it if:
   - output is under 98% of target
-  - a machine unloading onto a belt is blocked on output more than 5% of the time
+  - a machine unloading onto a belt is blocked on output more than 5% of the time, unless the output belt's lanes are both full and moving
   - any machine's output backs up
 
   Idle and unpowered time are reported as utilisation, not failed.
@@ -68,6 +68,10 @@ Use `factorio-draftsman<4`: version 4.x cannot load 2.0.x game data. Run tests w
 
 ## Recent Changes
 
+- **2026-12-09:**
+  - M2c built on `v2-m2c`: the plant array for any machine pair and one-item intermediate, burner fuel, `blueprint-smith compare` and `docs/m2c-report.md`. Passes the harness; not yet in-game.
+  - Harness: a burner without fuel fails a run, furnace lines are measured over 30 craft cycles, and a block with full output lanes isn't judged on blocking.
+
 - **2026-10-13:**
   - M2c scoped: `plant_array` for any machine and any one-item intermediate (`docs/m2c-brief.md`). No code changes.
 - **2026-10-12 (evening):**
@@ -75,12 +79,6 @@ Use `factorio-draftsman<4`: version 4.x cannot load 2.0.x game data. Run tests w
   - Red circuits on the generic `plant_array`, confirmed in-game at 240.5/s (PR #9).
   - Input display panels and output lane balancers on every blueprint (PR #9).
   - CI: lint, quick tests, and the full harness suite on a self-hosted runner, plus golden snapshots of every in-game-confirmed layout (PR #10).
-- **2026-10-12:**
-  - Milestone 2 pieces A–E, merged to `main` (PRs #2–#4).
-  - Stacked-belt harness and the new machine bar.
-  - `effects.py` solver and new generic checks.
-  - Measured legendary stack-inserter rates.
-  - `circuit_block`, confirmed in-game at 240/s.
 
 ## Roadmap
 
@@ -88,7 +86,7 @@ v2 is a blueprint optimizer. You ask for something like "fill a turbo belt of gr
 - Milestone 1, the harness, is done.
 - Milestone 2, the solver, checks, measured primitives, green-circuit block and optimiser (`blueprint-smith optimise`), is done. The optimiser's pick worked in-game.
 - Milestone 2b, red circuits on a generic plant array, is done and confirmed in-game.
-- Next: M2c, the plant array for any non-fluid machine and any one-item in-block intermediate (`docs/m2c-brief.md`). Automation science at 240/s is its done test.
+- Milestone 2c, the plant array for any machine pair and any one-item in-block intermediate (`docs/m2c-brief.md`), is built and passes the harness on `v2-m2c`. Left: the in-game check of a 240/s automation science block and the PR. Logistic, chemical, production and utility science are out of its scope.
 - Fluids, fission, fusion and Gleba are deferred milestones, needed eventually.
 - Learning from existing blueprints and freeform placement are stretch goals.
 - The hand-written logistics and power & fluids generators are paused.

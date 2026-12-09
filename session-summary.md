@@ -1,3 +1,32 @@
+## Session: 2026-12-09 — M2c built (E1–E7, comparison report); the lanes-full exemption left half-landed
+
+**Focus**: Build the generalised plant array to the approved plan, then act on the user's four decisions; paused when the user ran low on tokens.
+
+### What changed (and why)
+- **Plant array for any machine pair and any one-item intermediate** (E1–E7): all six front-end drawings, burner fuel in near and far mode, a K shorter than its P, furnaces as K. The red block stays byte-identical (225-spec regression, entity for entity), which is why the new front-end code is called at the old entities' positions.
+- **Comparison and proof:** `blueprint-smith compare` and `docs/m2c-report.md`, a 170-test coverage test (all 162 pairs build), and proof rows 1–8 in the harness.
+- **Harness:** furnace lines are measured over 30 of their craft cycles; `no_fuel` fails a run; long-handed drops landing on a furnace's edge count as hits.
+- **Docs:** `docs/techniques.md` T13–T17 and F31–F37; `CLAUDE.md` and `PROJECT_BRIEF.md` brought up to M2c.
+- **The exemption (WIP commit):** the blocked-on-output bar skips a block whose output lanes are both at 98% of a lane. It is written and unit-tested but the full harness suite hasn't been run on it.
+
+### Decisions
+- **The user:** "approved" for the E3 preview; skip the second layout; readiness table signed off; full, moving lanes are acceptable; "yellow science" for the in-game check.
+- **Mine:** a global longer window broke the science done test and a hand-lump allowance was vacuous, so only furnace lines get the longer window. The exemption covers blocking only, not growth, fuel or the rate bar.
+
+### Issues / surprises
+- Yellow science is the utility pack, which the array can't build; the user needs to say whether they meant red.
+- The exemption makes the optimiser pick assembler 3 over assembler 2 with an east beacon for 240/s science (lower power at the same 60×19, but blocked 24.9%), so the two done tests and the report are stale until updated.
+- `git show` output comes back truncated here; redirect it to a file.
+
+### Next session
+- Follow `project-state.md`'s Next Steps: ask which science, run the harness tests the exemption moved, decide on the pick, update the docs, run the full suite, then the in-game check.
+
+**Commits**: `0f9c302..af48ca6` (26 commits, all on `v2-m2c`) plus the WIP and close commits
+
+Secret-scan: clean (tree + 67 commits, no secret scheme in this repo).
+
+---
+
 ## Session: 2026-10-13 — M2c scoped: the plant array for any machine
 
 _Older entries are in [session-summary-archive.md](session-summary-archive.md)._
@@ -128,30 +157,6 @@ This close spans several sessions since the previous close, which ran before `gi
 - In-game, for the user: re-check copper 30/s for blocked bottom furnaces, and run 2 more `steel_column` samples.
 
 **Commits**: `9a03f8a..c0d4def` (8 commits, including the PR #1 merge)
-
----
-
-## Session: 2026-10-11 — First in-game test; pole wiring fix
-
-**Focus**: Import the smelting column in-game and fix what broke.
-
-### What changed (and why)
-- The first in-game import worked: the column builds, belts flow south, and the inserters move ore → furnace → plate belt. But 11 of 12 poles had no power.
-- The cause was missing copper wires, not spacing (6 tiles apart, reach 9 per `entities.lua`). A pasted blueprint only keeps the wires it carries, so the game doesn't join poles inside one. The pipeline now calls `generate_power_connections(only_axis=True)` (a ladder: 16 wires for 12 poles). The new generic check `pole_network` fails any build with an unwired pole or a wire past reach. 3 new tests, 19 passing.
-- Re-imported the fixed string in-game: fully wired, everything powered.
-
-### Decisions
-- Wire in the pipeline (works for every generator) rather than per generator. Axis-only wiring keeps the grid tidy, and `pole_network` catches any pole that leaves out.
-
-### Issues / surprises
-- Our checks tested pole *coverage* but never pole-to-pole *wiring*, so the gap only showed up in-game.
-- The user asked to commit at the end, but the project still isn't a git repo. Paused before `git init`, at the user's request.
-
-### Next session
-- `git init -b main` and a first commit (asked for, not done yet).
-- 2 more in-game sample specs for `smelting_column`, then pick the next generator.
-
-**Commits**: none (not a git repo yet)
 
 ---
 

@@ -2,6 +2,32 @@
 
 Older `Current Project State` blocks rotated out of [project-state.md](project-state.md) by session-closer, most recent first. Git history holds every pre-rotation version of that file.
 
+**2026-10-12: M2 pieces A–E are merged to `main`. The green circuit block makes 240/s in the harness and in-game. Only F, the optimiser, is left.**
+- **Merged** in order with merge commits: #2 (pieces A, C and D, plus dropping the unpowered bar), #3 (piece B), #4 (piece E and its in-game confirmation). Each PR's head passed the full suite first, and a code review of each found no blockers (follow-ups under Known Issues). The stack branches are deleted.
+- **Tests:** 432 pass and 1 is a strict xfail (`.venv/bin/pytest -q`, about 70 s).
+- **`circuit_block` (E):** the layout the user approved is 13×11 tiles and drawn in `generators/circuit_block.py`.
+  - A legendary cable plant hands cable to a legendary circuit plant by direct insertion, and 2 shared beacons reach both.
+  - Copper and iron come in stacked from the west; circuits leave south on a stacked turbo belt.
+  - A side-load stub fills the second lane (T5).
+  - Harness: 239.71/s crafted, lanes 120/120.
+  - **Confirmed in-game 2026-10-12** ("It works perfectly"). It's the first non-furnace blueprint confirmed in the user's game.
+  - Its spec options (beacons, inserters per link) are what F will vary.
+- **Solver `effects.py` (C):** quality, modules, beacons, research, power and demand.
+  - The 2.0 whole-percent rounding was fitted on the server and matched all 476 values (F19).
+  - B's measured inserter rates live in `effects.LEGENDARY_STACK_INSERTER` (F28).
+  - `ratios.py` is unchanged, for the M1 generators.
+- **Checks (D):** `module_validity`, `beacon_reach`, `underground_pairing` and `hidden_entities` run on every blueprint. `checks.beacon_targets(bp)` feeds `effects.entity_rates` (F24–F27).
+- **Harness (A, B):**
+  - Ports have `stack` (1–4), and stacked inputs are fed by script.
+  - `--research all` works for M2.
+  - Every inserter's items moved are counted.
+  - Measurement-only `probes` script-feed or drain machines.
+  - Each machine records where it unloads.
+- **Machine bar:**
+  - A machine fails if it's blocked on output for more than 5% of the window, unless it unloads only into other machines.
+  - It also fails if its output buffer grows.
+  - Idle and unpowered time are reported, not judged (P2).
+
 **2026-10-11 (close): v2 milestone 1, the headless harness, is merged to `main`. Milestone 2 is planned but not started.**
 - `main` is at `080de55`, the merge of PR #1 (steel_column, the harness and the M2 plan), plus `c0d4def`, a project-local `/secret-scan` skill. Branch `v2-m1-harness` is deleted locally and on GitHub. Tests: 187 pass and 1 is a strict xfail (`.venv/bin/pytest -q`, about 38 s).
 - **The harness:** `blueprint-smith evaluate SPEC` and `build --evaluate` run a blueprint in the Linux 2.0.77 headless server (`~/.cache/blueprint-smith/`, fetched by `install-server`). A run takes about 6 s, and several can run side by side. See `docs/techniques.md` H1 and `docs/m1-harness-plan.md`.
