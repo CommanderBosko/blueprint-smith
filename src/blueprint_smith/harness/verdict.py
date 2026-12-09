@@ -1,5 +1,5 @@
 """HarnessResult -> pass/fail: the build completed, every output meets its target, no machine was blocked on
-output, and the harness power reached the blueprint. Thresholds are inclusive.
+output, no burner ran out of fuel, and the harness power reached the blueprint. Thresholds are inclusive.
 
 Idle time ("no ingredients") doesn't fail a machine: beacons come in whole steps, so an honest design runs some
 machines under capacity. The output bar catches a starved line, and each machine's share working is reported as
@@ -7,7 +7,15 @@ utilisation instead of judged (docs/m2-plan.md, "Decided: the machine bar"). For
 unloads only into other machines isn't judged on blocking or on output growth: under direct insertion its consumer
 sets the pace, so spare capacity shows as blocked rather than idle, and its buffer fills to a cap and waits rather
 than jamming anything (user, 2026-10-12). Unpowered time isn't judged either: power is never short in the
-user's save, so it's only reported."""
+user's save, so it's only reported.
+
+Fuel is the exception to "idle isn't judged" (user, 2026-12-08, amending P2): the harness feeds a burner's fuel
+without limit, so any tick of `no_fuel` means the layout doesn't deliver it, not that the machine had spare
+capacity. A machine the harness reports as electric (`burner` false) can't trip it. Every burner is judged,
+including one that feeds only other machines, since its consumer can't make up for missing fuel.
+
+The per-machine hand-off keys (`handed_items`, `hands_to`) are documented on `MachineMeasure` (runner.py). They
+only report, so a later comparison can say how much each intermediate machine was used; nothing here judges them."""
 from dataclasses import dataclass
 
 from .runner import HarnessResult, MachineMeasure, OutputMeasure
@@ -25,6 +33,8 @@ DELIVERY_MIN = 0.8
 # (16 for a researched legendary stack inserter: 4-7 items of "growth" that didn't build over 6x the window, user,
 # 2026-10-12), and never less than GROWTH_MAX (the M1 furnaces' inserters take 1-3).
 GROWTH_MAX = 3
+# A burner out of fuel for more ticks than this over the window fails the run (user, 2026-12-08): none are allowed.
+NO_FUEL_MAX = 0
 
 
 def growth_max(m: MachineMeasure) -> int:
@@ -70,6 +80,11 @@ def share(m: MachineMeasure, statuses: tuple[str, ...], window: int) -> float:
     """Share of the window `m` spent in any of `statuses` (of the ticks tallied when the window is unknown)."""
     total = window if window > 0 else sum(m.statuses.values())
     return sum(m.statuses.get(s, 0) for s in statuses) / total if total > 0 else 0.0
+
+
+def out_of_fuel_ticks(m: MachineMeasure) -> int:
+    """Window ticks `m` spent with no fuel. 0 for a machine reported as not taking fuel, whatever its statuses say."""
+    return 0 if m.burner is False else m.statuses.get("no_fuel", 0)
 
 
 def feeds_only_machines(m: MachineMeasure) -> bool:
@@ -128,6 +143,10 @@ def judge(result: HarnessResult, *, rate_min: float = 0.98, blocked_max: float =
         if x > blocked_max + EPS and not feeds_only_machines(m):
             problems.append(f"{_where(m)}: blocked on output {x:.1%} of the window (needs <= {_pct(blocked_max)}), "
                             f"mostly {_most(m, BLOCKED)}")
+        if out_of_fuel_ticks(m) > NO_FUEL_MAX:
+            problems.append(f"{_where(m)}: out of fuel for {out_of_fuel_ticks(m)} ticks, "
+                            f"{share(m, ('no_fuel',), window):.1%} of the window (needs none: the harness feeds fuel "
+                            f"without limit, so the layout isn't delivering it)")
 
     if result.power.harness_linked is False:
         problems.append("power: the harness power source isn't on the blueprint's electric network")
@@ -167,6 +186,11 @@ def _summary(r: HarnessResult) -> list[str]:
             line += f"; {len(fed)} feeding only machines, blocked up to {max(fed):.1%}, not judged on it"
         lines.append(line)
         lines += [_utilisation_line(u) for u in utilisation(r.machines)]
+        burners = [m for m in r.machines if m.burner]
+        if burners:
+            dry = sum(out_of_fuel_ticks(m) > NO_FUEL_MAX for m in burners)
+            lines.append(f"fuel: {len(burners)} burner machine(s), "
+                         + (f"{dry} out of fuel (judged)" if dry else "none out of fuel"))
     else:
         lines.append("machines: none measured")
     p = r.power
