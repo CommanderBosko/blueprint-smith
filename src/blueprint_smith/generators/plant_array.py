@@ -327,15 +327,12 @@ def _unbuilt(pair: scope.Pair) -> str | None:
         return f"its {pair.intermediate} is smelted, and furnace intermediates aren't built yet"
     if not pair.near:
         return "a product with no other ingredient than its intermediate isn't built yet"
-    if pair.shared_item:
-        return f"{pair.far} would ride both belts, which isn't built yet"
     return None
 
 
 def _geos(pair: scope.Pair, product_machine=None, intermediate_machine=None) -> list[Geo]:
     """The machine pairs `pair` can be built with, in `BUILT`'s order, narrowed to the machines a request names: both
-    craft their recipe and have the same size, and two near items need 4-tall machines (the front end for 3-tall ones
-    comes with E4)."""
+    craft their recipe and have the same size, and two near items need plants at least 3 tall."""
     out = []
     for p in BUILT:
         for k in BUILT:
@@ -346,7 +343,7 @@ def _geos(pair: scope.Pair, product_machine=None, intermediate_machine=None) -> 
             ip, ik = machines.info(p), machines.info(k)
             if (ip.width, ip.height) != (ik.width, ik.height):
                 continue
-            if len(pair.near) == 2 and ip.height != GEO.hp:
+            if len(pair.near) == 2 and ip.height < 3:  # the front end for two near items needs plants 3 tall or more
                 continue
             out.append(Geo(p, k))
     return out
@@ -362,7 +359,7 @@ def _pairs(item, intermediate=None) -> list[scope.Pair]:
             raise scope.ScopeError(f"{intermediate!r} isn't an intermediate a plant array can make {item!r} from", ())
     buildable = [p for p in found if _unbuilt(p) is None]
     if not buildable:
-        raise SpecError(f"{item!r} can't be built yet: " + "; ".join(sorted({_unbuilt(p) for p in found})))
+        raise SpecError(f"{item!r} can't be built yet: " + "; ".join(sorted({r for p in found if (r := _unbuilt(p))})))
     default = INTERMEDIATES.get(item)
     return sorted(buildable, key=lambda p: p.intermediate != default)
 
@@ -657,6 +654,100 @@ def _where(e) -> str:
     return f"{e.name} at {tuple(e.global_position)}"
 
 
+STEP = {NORTH: (0, -1), EAST: (1, 0), SOUTH: (0, 1), WEST: (-1, 0)}
+
+
+def _front_end_problems(bp, g: Geo, near: int) -> list[str]:
+    """Follow every input belt from the west edge, through belts, undergrounds and splitters, the way items would
+    flow (E3's drawings): the far input must reach both rows' far belts and each near input both rows' near belts,
+    the first entering each row's riser M from the west and the second from the east (F3, T8: a lane each), and no
+    branch may dead-end, run into a belt facing it, side-load an underground entrance (that fills one lane only) or
+    leave an underground without an exit in reach."""
+    cells: dict[tuple[int, int], tuple] = {}
+    for e in bp.entities:
+        kind, at = e.prototype.get("type"), (e.tile_position.x, e.tile_position.y)
+        if kind == "transport-belt":
+            cells[at] = ("belt", e.direction, None)
+        elif kind == "underground-belt":
+            cells[at] = ("ug", e.direction, e.io_type)
+        elif kind == "splitter" and e.direction == EAST:
+            cells[at] = cells[(at[0], at[1] + 1)] = ("spl", EAST, at)
+    reach = entities.raw[UNDERGROUND]["max_distance"]
+
+    def step(at, d, k=1):
+        return at[0] + STEP[d][0] * k, at[1] + STEP[d][1] * k
+
+    def next_tiles(at):
+        kind, d, extra = cells[at]
+        if kind == "belt" or (kind == "ug" and extra == "output"):
+            return [step(at, d)]
+        if kind == "ug":
+            for k in range(2, reach + 2):
+                far = cells.get(step(at, d, k))
+                if far and far[0] == "ug" and far[1] == d and far[2] == "output":
+                    return [step(at, d, k)]
+            return []
+        return [(extra[0] + 1, extra[1]), (extra[0] + 1, extra[1] + 1)]  # a splitter's two outputs
+
+    def accepts(src, at):
+        kind, d, extra = cells[at]
+        if kind == "belt":
+            return step(at, d) != src  # anything but a belt facing straight back
+        if kind == "ug":
+            return extra == "input" and step(at, d, -1) == src  # fed from behind, never from the side
+        return src == (at[0] - 1, at[1])
+
+    def trace(start):
+        sinks, path, seen, stack = set(), set(), set(), [start]
+        while stack:
+            at = stack.pop()
+            if at in seen:
+                continue
+            seen.add(at)
+            role = _belt_role(*at, g) if cells[at][0] == "belt" else None
+            if role in ("far belt", "near belt"):
+                sinks.add((role, "A" if at[1] in (FAR_Y, NEAR_Y) else "B"))
+                path.add(at)
+                continue
+            path.add(at)
+            ahead = next_tiles(at)
+            if not ahead:
+                return sinks, path, f"the underground at {at} has no exit within reach ({reach})"
+            for n in ahead:
+                if n not in cells:
+                    return sinks, path, f"nothing at {n} to take the items from {at}"
+                if cells[at][0] == "ug" and cells[at][2] == "input":
+                    pass  # an entrance hands over to its exit, whatever lies between
+                elif not accepts(at, n):
+                    return sinks, path, f"the belt at {n} doesn't take the items coming from {at}"
+                stack.append(n)
+        return sinks, path, None
+
+    starts = sorted(at for at, c in cells.items() if at[0] == PORT_X and c[0] == "belt")
+    if [y for _, y in starts][:1] != [FAR_Y] or len(starts) != near + 1:
+        return [f"the array needs its far input at {(PORT_X, FAR_Y)} and {near} near input(s) at x={PORT_X}, got "
+                f"{[at for at in starts]}"]
+    problems = []
+    for i, start in enumerate(starts):
+        name = "the far input" if i == 0 else f"near input {i}"
+        want = {("far belt", "A"), ("far belt", "B")} if i == 0 else {("near belt", "A"), ("near belt", "B")}
+        sinks, path, trouble = trace(start)
+        if trouble:
+            problems.append(f"{name} at {start}: {trouble}")
+        elif sinks != want:
+            reached = ", ".join(sorted(f"row {row}'s {role}" for role, row in sinks)) or "nothing"
+            problems.append(f"{name} at {start} must reach both rows' {'far' if i == 0 else 'near'} belts, got "
+                            f"{reached}")
+        elif i:
+            side = M_X - 1 if i == 1 else M_X + 1
+            for y in (IN_Y, g.m_b_y):
+                if (side, y) not in path:
+                    problems.append(f"{name} at {start} must side-load row {'A' if y == IN_Y else 'B'}'s riser from "
+                                    f"the {'west' if i == 1 else 'east'} (via {(side, y)}): each near item needs its "
+                                    f"own lane (F3)")
+    return problems
+
+
 def check_flow(bp) -> list[str]:
     """Inserters move near belt -> product plant, far belt -> intermediate plant, intermediate -> product plant and
     product plant -> output belt, and every plant has each move it needs. The row belts flow east. Each near belt
@@ -766,10 +857,105 @@ def check_flow(bp) -> list[str]:
             if b is None or b.direction != facing:
                 problems.append(f"no belt at {(merge_x, y)} bringing {name} {facing.name.lower()} into the merge: "
                                 f"without both, the merge tile curves and one row's lane is lost (T9)")
-    return problems
+    return problems + _front_end_problems(bp, g, near)
 
 
 # -- the generator -------------------------------------------------------------------------------------------------
+
+# -- the west front end ---------------------------------------------------------------------------------------------
+# docs/m2c-frontend-preview.md draws every case (approved 2026-12-09); built so far are A (one near item) and C (two, at
+# any plant height).
+
+def _tight(geo: Geo, n_near: int) -> bool:
+    """Whether the front end takes its tight shape (drawing C): two near items beside plants 3 tall. There the
+    second near belt would leave the first's hop coming out on the row the tunnel's entrance needs, so both near
+    splitters are fed on their lower half and each south branch starts level with its feed. Plants 4 tall and over keep
+    the wide shape the confirmed red block has."""
+    return n_near == 2 and geo.hp < 4
+
+
+def front_rows(geo: Geo, n_near: int) -> tuple[int, int]:
+    """The rows the first and the second near item arrive on at PORT_X (the far item's is FAR_Y)."""
+    return 0, (2 if _tight(geo, n_near) else 3)
+
+
+def front_end(geo: Geo, n_near: int) -> list:
+    """The belts, undergrounds and splitters west of the plants, for one or two near items.
+
+    Risers M sit where the near items meet, one on each side so each takes a lane (T8): row A's at the top, row B's
+    where its near items surface from under the band. The far item splits at the top; row A's far belt runs on east
+    and row B's comes down x = PORT_X + 2, hopping under the near belts. Each near item splits once, and its branches
+    run to the west side (first item) or the east side (second) of each M, row B's through a tunnel under the band's
+    west beacon (the user's in-game copy, 2026-10-12)."""
+    out: list = []
+    tight = _tight(geo, n_near)
+    two = n_near == 2
+    g_y, p_y = front_rows(geo, n_near)
+    gx, px = M_X - 1, M_X + 1
+    band_end = geo.band_y - 1  # the tunnels' entrance row
+
+    def belt(x, y, d, both=False):
+        for my, md in ((y, d),) + (((geo.mirror(y), _flip(d)),) if both else ()):
+            out.append(new_entity(BELT, tile_position=(x, my), direction=md))
+
+    def underground(x, y, d, io):
+        out.append(new_entity(UNDERGROUND, tile_position=(x, y), direction=d, io_type=io))
+
+    def splitter(x, y):  # facing east, covers y and y + 1
+        out.append(new_entity(SPLITTER, tile_position=(x, y), direction=EAST))
+
+    # row A's riser at the top; row B's runs down to its near belt unbroken (one belt instead of one per item)
+    belt(M_X, IN_Y, NORTH)
+    belt(M_X, geo.m_b_y, SOUTH)
+    for y in range(geo.m_b_y + 1, geo.mirror(NEAR_Y)):
+        belt(M_X, y, SOUTH)
+    belt(M_X, NEAR_Y, EAST, both=True)
+    # the far item: split at the top; row B's branch hops under the near items' belts in one go
+    fx = PORT_X + 2
+    belt(PORT_X, FAR_Y, EAST)
+    splitter(PORT_X + 1, FAR_Y)
+    hop_out = (p_y if two else g_y) + 1
+    belt(fx, FAR_Y + 1, SOUTH)
+    underground(fx, g_y - 1, SOUTH, "input")
+    underground(fx, hop_out, SOUTH, "output")
+    for y in range(hop_out + 1, geo.mirror(FAR_Y)):
+        belt(fx, y, SOUTH)
+    # the first near item: straight over the far item's hop, split at x = PORT_X + 4; its branches go up and down
+    # x = gx to the west side of each M
+    for x in range(PORT_X, PORT_X + 4):
+        belt(x, g_y, EAST)
+    top = g_y - 1 if tight else g_y  # the splitter's top row
+    splitter(PORT_X + 4, top)
+    for y in range(IN_Y + 1, top + 1):  # the north branch: up to M's row, then east into M's west side
+        belt(gx, y, NORTH)
+    belt(gx, IN_Y, EAST)
+    if two:  # the south branch hops the second item's belt, then runs on to the tunnel
+        for y in range(top + 1, p_y - 1):
+            belt(gx, y, SOUTH)
+        underground(gx, p_y - 1, SOUTH, "input")
+        underground(gx, p_y + 1, SOUTH, "output")
+        for y in range(p_y + 2, band_end):
+            belt(gx, y, SOUTH)
+    else:
+        for y in range(top + 1, band_end):
+            belt(gx, y, SOUTH)
+    belt(gx, geo.m_b_y, EAST)
+    for x in (gx, px) if two else (gx,):  # the risers pass under the band's west beacon
+        underground(x, band_end, SOUTH, "input")
+        underground(x, geo.mirror(band_end), SOUTH, "output")
+    if two:  # the second near item: straight over both hops, split at x = M_X; to the east side of each M
+        for x in range(PORT_X, M_X):
+            belt(x, p_y, EAST)
+        top2 = p_y - 1 if tight else p_y
+        splitter(M_X, top2)
+        for y in range(IN_Y + 1, top2 + 1):
+            belt(px, y, NORTH)
+        belt(px, IN_Y, WEST)
+        for y in range(top2 + 1, band_end):
+            belt(px, y, SOUTH)
+        belt(px, geo.m_b_y, WEST)
+    return out
+
 
 def _room(left: int, width: int, poles: list[int], need: int, what: str) -> list[int]:
     """A plant's usable edge columns, or a SpecError when fewer than `need` inserters fit (poles take tiles)."""
@@ -876,76 +1062,26 @@ def plant_array(spec: dict) -> tuple[list, list[str], list[Port]]:
         belt(merge_x, y, NORTH)
     belt(merge_x, geo.merge_y, EAST)
 
-    # the west front end (see the module docstring): risers M where the near items meet, then each row's near belt.
-    # Row A's M is at the top of the front end; row B's as soon as its near items surface from under the band, so
-    # one belt runs down to row B's near belt instead of one per item (the user's in-game copy, 2026-10-12).
-    belt(M_X, IN_Y, NORTH)
-    belt(M_X, geo.m_b_y, SOUTH)
-    for y in range(geo.m_b_y + 1, geo.mirror(NEAR_Y)):
-        belt(M_X, y, SOUTH)
-    add(BELT, M_X, NEAR_Y, direction=EAST)
-    two = len(recipe.near) == 2
-    g_y, p_y = 0, 3  # the near items' rows
-    # the far item: split at the top; row A's far belt runs on east, row B's comes down x=-6, hopping under the near
-    # items' belts in one go (the user's in-game copy, 2026-10-12)
-    fx = PORT_X + 2
-    belt(PORT_X, FAR_Y, EAST)
-    out.append(new_entity(SPLITTER, tile_position=(PORT_X + 1, FAR_Y), direction=EAST))
-    hop_out = (p_y if two else g_y) + 1
-    belt(fx, FAR_Y + 1, SOUTH)
-    underground(fx, g_y - 1, SOUTH, "input")
-    underground(fx, hop_out, SOUTH, "output")
-    for y in range(hop_out + 1, geo.mirror(FAR_Y)):
-        belt(fx, y, SOUTH)
-    # the first near item: straight over the far item's hop, split at x=-4; up and down x=-3 to the west side of
-    # each M
-    for x in range(PORT_X, PORT_X + 4):
-        belt(x, g_y, EAST)
-    out.append(new_entity(SPLITTER, tile_position=(PORT_X + 4, g_y), direction=EAST))
-    gx = M_X - 1
-    belt(gx, g_y, NORTH)
-    belt(gx, IN_Y, EAST)
-    belt(gx, g_y + 1, SOUTH)
-    if two:  # hop the second item's belt at (gx, p_y)
-        underground(gx, p_y - 1, SOUTH, "input")
-        underground(gx, p_y + 1, SOUTH, "output")
-    else:
-        for y in range(g_y + 2, geo.band_y - 1):
-            belt(gx, y, SOUTH)
-    belt(gx, geo.m_b_y, EAST)
-    risers = (gx, M_X + 1) if two else (gx,)
-    for x in risers:  # the risers pass under the band's west beacon
-        underground(x, geo.band_y - 1, SOUTH, "input")
-        underground(x, geo.mirror(geo.band_y - 1), SOUTH, "output")
-    if two:
-        # the second near item: straight over both hops, split at x=-2; up and down x=-1 to the east side of each M
-        px = M_X + 1
-        for x in range(PORT_X, M_X):
-            belt(x, p_y, EAST)
-        out.append(new_entity(SPLITTER, tile_position=(M_X, p_y), direction=EAST))
-        for y in range(IN_Y + 1, p_y + 1):
-            belt(px, y, NORTH)
-        belt(px, IN_Y, WEST)
-        belt(px, p_y + 1, SOUTH)
-        belt(px, geo.m_b_y, WEST)
+    out += front_end(geo, len(recipe.near))
+    g_y, p_y = front_rows(geo, len(recipe.near))
 
     notes = _notes(rate, recipe, row, east, s, quality, geo)
-    wants = block_inputs(rate, quality, recipe, geo)
+    near_rates, far_rate = block_inputs(rate, quality, recipe, geo)
     ports = [
-        Port("input", recipe.far, BELT, (PORT_X, FAR_Y), int(EAST), wants[recipe.far], _stack(recipe.far)),
-        Port("input", recipe.near[0], BELT, (PORT_X, g_y), int(EAST), wants[recipe.near[0]], _stack(recipe.near[0])),
-        *([Port("input", recipe.near[1], BELT, (PORT_X, p_y), int(EAST), wants[recipe.near[1]], _stack(recipe.near[1]))]
-          if len(recipe.near) == 2 else []),
+        Port("input", recipe.far, BELT, (PORT_X, FAR_Y), int(EAST), far_rate, _stack(recipe.far)),
+        *(Port("input", item, BELT, (PORT_X, y), int(EAST), r, _stack(item))
+          for item, y, r in zip(recipe.near, (g_y, p_y), near_rates)),
         Port("output", recipe.product, BELT, (merge_x, geo.merge_y), int(EAST), float(rate), _stack(recipe.product)),
     ]
     return out, notes, ports
 
 
-def block_inputs(rate: float, quality: str, recipe: Recipe, geo: Geo = GEO) -> dict[str, float]:
-    """Items/s of each input the block eats at `rate` (beacons change speed, not productivity)."""
+def block_inputs(rate: float, quality: str, recipe: Recipe, geo: Geo = GEO) -> tuple[tuple[float, ...], float]:
+    """Items/s of each near belt (in `recipe.near`'s order) and of the far belt the block eats at `rate` (beacons
+    change speed, not productivity). By belt, not by item: one item can ride both."""
     product = _rates(geo.product, recipe.product, quality, 0).demand(rate).ingredients
     middle = _rates(geo.intermediate, recipe.intermediate_recipe, quality, 0).demand(product[recipe.intermediate]).ingredients
-    return {**{i: product[i] for i in recipe.near}, recipe.far: middle[recipe.far]}
+    return tuple(product[i] for i in recipe.near), middle[recipe.far]
 
 
 def _stack(item: str) -> int:

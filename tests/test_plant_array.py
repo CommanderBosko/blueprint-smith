@@ -390,7 +390,7 @@ def test_check_flow_needs_the_role_tags(monkeypatch):
     ({"item": SCIENCE, "intermediate": "stone"}, "isn't an intermediate"),
     ({"item": SCIENCE, "product_machine": pa.PLANT}, "no machines in"),  # the EM plant can't craft it
     ({"item": SCIENCE, "product_machine": "assembling-machine-2", "intermediate_machine": A3}, None),  # builds
-    ({"item": RED, "intermediate_machine": A3}, "same size"),  # a 4x4 P over a 3x3 K: mixed rows come later
+    ({"item": RED, "product_machine": pa.PLANT, "intermediate_machine": A3}, "same size"),  # 4x4 P over 3x3 K: E6
     ({"item": SCIENCE, "product_machine": "electric-furnace"}, "no machines in"),
     ({"item": SCIENCE, "product_machine": "stone-furnace"}, "no machines in"),
     ({"item": SCIENCE, "product_machine": "no-such-machine"}, "no machines in"),
@@ -401,12 +401,6 @@ def test_machine_and_intermediate_choices(spec, message):
         return
     with pytest.raises(SpecError, match=message):
         build({"type": "plant_array", "rate": 2, **spec})
-
-
-def test_two_near_items_need_the_4_tall_machines():
-    """The front end for two near items is built for 4-tall machines only (docs/m2c-plan.md, E4)."""
-    assert pa._geos(scope.pairs_for("big-electric-pole")[0]) == [pa.GEO]  # EM P and K, two near items
-    assert not [p for p in scope.pairs_for("arithmetic-combinator") if len(p.near) == 2]
 
 
 def test_skeletons_build_and_expand_into_the_solver_approved_tuples():
@@ -473,6 +467,254 @@ def test_broken_science_layout_is_rejected(monkeypatch, what):
     with pytest.raises(BuildError) as err:
         build(SCI)
     assert any(message in p for p in err.value.problems), err.value.problems
+
+
+# --- two near items at any plant height, one item on both belts (M2c E4) ---------------------------------------
+
+A3 = "assembling-machine-3"
+POLE = {"type": "plant_array", "item": "big-electric-pole", "rate": 30, "intermediate": "copper-cable",
+        "product_machine": A3, "intermediate_machine": A3}  # two near items (iron stick, steel plate) at 3x3
+PIPE = {"type": "plant_array", "item": "pipe-to-ground", "rate": 40, "product_machine": A3, "intermediate_machine": A3}
+FOUNDRY5 = pa.Geo("foundry", "foundry")  # 5x5 over 5x5: front-end geometry only, nothing builds it yet
+ARROW = {0: "^", 4: ">", 8: "v", 12: "<"}
+
+# docs/m2c-frontend-preview.md, as the generator lays it west of the plants: x = -8..-1, rows from the far input down
+# to the far belt's turn into row B (the row belts that start at x = -6 and -1 are laid with the rows). C is the new
+# tight shape (3-tall plants, two near items); red's is the confirmed one; 5-tall plants add filler belts.
+FRONT_ENDS = {
+    "C, tight: 3x3, two near items": (pa.Geo(A3, A3), 2, """
+>S......
+.Sv...>.
+..D.S>^<
+>>>>Sv.^
+.....DS^
+>>>>>>Sv
+..U..U.v
+..v..D.D
+..v.....
+..v.....
+..v.....
+..v..U.U
+..v..>v<
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...>.
+........
+"""),
+    "red, wide: 4x4, two near items": (pa.GEO, 2, """
+>S......
+.Sv...>.
+..D..>^<
+>>>>S^.^
+....Sv.^
+.....D.^
+>>>>>>S^
+..U..USv
+..v..D.D
+..v.....
+..v.....
+..v.....
+..v..U.U
+..v..>v<
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...>.
+........
+"""),
+    "5x5, two near items": (FOUNDRY5, 2, """
+>S......
+.Sv...>.
+..D..>^<
+>>>>S^.^
+....Sv.^
+.....D.^
+>>>>>>S^
+..U..USv
+..v..v.v
+..v..D.D
+..v.....
+..v.....
+..v.....
+..v..U.U
+..v..>v<
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...>.
+........
+"""),
+    "A: 3x3, one near item": (pa.Geo(A3, A3), 1, """
+>S......
+.Sv...>.
+..D..>^.
+>>>>S^..
+..U.Sv..
+..v..v..
+..v..v..
+..v..D..
+..v.....
+..v.....
+..v.....
+..v..U..
+..v..>v.
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...>.
+........
+"""),
+    "5x5, one near item": (FOUNDRY5, 1, """
+>S......
+.Sv...>.
+..D..>^.
+>>>>S^..
+..U.Sv..
+..v..v..
+..v..v..
+..v..v..
+..v..v..
+..v..D..
+..v.....
+..v.....
+..v.....
+..v..U..
+..v..>v.
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...v.
+..v...>.
+........
+"""),
+}
+
+
+def _front_picture(geo, n_near) -> str:
+    grid = {}
+    for e in pa.front_end(geo, n_near):
+        x, y = _at(e)
+        if e.name == pa.BELT:
+            grid[(x, y)] = ARROW[int(e.direction)]
+        elif e.name == pa.UNDERGROUND:
+            grid[(x, y)] = "D" if e.io_type == "input" else "U"
+        elif e.name == pa.SPLITTER:
+            grid[(x, y)] = grid[(x, y + 1)] = "S"
+    rows = range(pa.FAR_Y, geo.mirror(pa.FAR_Y) + 1)
+    return "\n".join("".join(grid.get((x, y), ".") for x in range(pa.PORT_X, 0)) for y in rows)
+
+
+@pytest.mark.parametrize("name", FRONT_ENDS)
+def test_the_front_end_is_the_approved_drawing(name):
+    """E3's drawings (approved by the user 2026-12-09), tile for tile; red's is the confirmed in-game layout."""
+    geo, n_near, picture = FRONT_ENDS[name]
+    assert _front_picture(geo, n_near) == picture.strip("\n")
+
+
+def test_only_plants_under_4_tall_take_the_tight_shape():
+    assert [pa._tight(g, 2) for g in (pa.Geo(A3, A3), pa.GEO, FOUNDRY5)] == [True, False, False]
+    assert not pa._tight(pa.Geo(A3, A3), 1)
+    assert [pa.front_rows(g, 2) for g in (pa.Geo(A3, A3), pa.GEO)] == [(0, 2), (0, 3)]
+
+
+def test_two_near_items_are_built_at_3_and_4_tall():
+    (pair,) = [p for p in pa._pairs("big-electric-pole", "copper-cable")]
+    assert {(g.product, g.intermediate) for g in pa._geos(pair)} >= {(pa.PLANT, pa.PLANT), (A3, A3)}
+
+
+def test_two_near_items_at_3x3_build_clean_and_arrive_two_rows_apart():
+    r = build(POLE)
+    assert not [n for n in r.notes if n.startswith("WARNING")]
+    ys = {p.item: p.tile[1] for p in r.ports if p.role == "input"}
+    assert (ys["iron-stick"] - ys["copper-plate"], ys["steel-plate"] - ys["iron-stick"]) == (3, 2)
+    red = {p.item: p.tile[1] for p in build(SPEC).ports if p.role == "input"}
+    assert (red["electronic-circuit"] - red["copper-plate"], red["plastic-bar"] - red["electronic-circuit"]) == (3, 3)
+
+
+def test_one_item_on_both_belts_has_a_port_and_a_rate_for_each():
+    """Plan finding 8, row 5: pipe-to-ground eats 5 iron plates a craft and its pipe plants 1 each per pipe, so the
+    two iron plate belts carry different rates, and each gets its own port and its own panel."""
+    r = build(PIPE)
+    plates = [p for p in r.ports if p.role == "input" and p.item == "iron-plate"]
+    assert len(plates) == 2 and plates[0].tile != plates[1].tile
+    assert sorted(p.rate for p in plates) == pytest.approx([100.0, 200.0], rel=0.01)  # P's 5 a craft; K's 10 pipes a craft
+    panels = [e for e in r.blueprint.entities if e.name == "display-panel" and e.icon and e.icon.name == "iron-plate"]
+    assert len(panels) == 2
+    assert all(len(effects.modules_of(e)) == 4 for e in r.blueprint.entities if e.name == A3)
+    assert {m.name for e in r.blueprint.entities if e.name == A3 for m in effects.modules_of(e)} == {"speed-module-3"}
+    assert pa._unbuilt(scope.check_in_scope("pipe-to-ground", "pipe")) is None
+
+
+def test_the_sizing_knows_what_limits_pipe_to_ground():
+    """The plan's row 5 quotes the machines' capacity (134.6/s at 5 a row). The K's three long-handed inserters carry
+    40 iron plates/s, which is 8 products/s a K: 48/s from 6 K, measured at 48.00/s in the harness."""
+    sk = pa.skeletons({"item": "pipe-to-ground", "rate": 40, "product_machine": A3, "intermediate_machine": A3})
+    assert [(s.spec["plants_per_row"], round(s.bound, 1)) for s in sk][:2] == [(5, 48.0), (5, 48.0)]
+    assert pa.skeletons({"item": "pipe-to-ground", "rate": 130, "product_machine": A3, "intermediate_machine": A3}) == []
+
+
+# the new trace in check_flow follows each input belt from the west edge, by mutation: tight 3x3 and wide 4x4
+TIGHT_MUTATIONS = [
+    (_drop((-3, 0)), "near input 1 at (-8, 0): nothing at (-3, 0) to take the items from (-4, 0)"),  # south branch
+    (_drop((-1, 3)), "near input 2 at (-8, 2): nothing at (-1, 3) to take the items from (-1, 2)"),
+    (_drop((-3, 8), name=pa.UNDERGROUND), "the underground at (-3, 4) has no exit within reach"),  # tunnel exit
+    (_drop((-1, 4), name=pa.UNDERGROUND), "near input 2 at (-8, 2): nothing at (-1, 4)"),  # tunnel entrance
+    (_drop((-6, 3), name=pa.UNDERGROUND), "the underground at (-6, -1) has no exit within reach"),  # the far hop
+    (_turn((-6, 8), E), "the far input at (-8, -3): nothing at (-5, 8)"),  # row B's far column turned away
+    (_turn((-3, -1), W), "near input 1 at (-8, 0): the belt at (-4, -1) doesn't take the items coming from (-3, -1)"),
+    (_drop((-8, 2)), "the array needs its far input at (-8, -3) and 2 near input(s) at x=-8"),
+]
+WIDE_MUTATIONS = [
+    (_drop((-3, 1)), "near input 1 at (-8, 0): nothing at (-3, 1) to take the items from (-4, 0)"),
+    (_drop((-1, 4)), "near input 2 at (-8, 3): nothing at (-1, 4) to take the items from (-2, 3)"),
+    (_drop((-1, 9), name=pa.UNDERGROUND), "the underground at (-1, 5) has no exit within reach"),
+    (_drop((-6, 4), name=pa.UNDERGROUND), "the underground at (-6, -1) has no exit within reach"),
+]
+
+
+@pytest.mark.parametrize("mutate, message", TIGHT_MUTATIONS)
+def test_a_broken_tight_front_end_is_rejected(monkeypatch, mutate, message):
+    _mutated(monkeypatch, mutate)
+    with pytest.raises(BuildError) as err:
+        build(POLE)
+    assert any(message in p for p in err.value.problems), err.value.problems
+
+
+@pytest.mark.parametrize("mutate, message", WIDE_MUTATIONS)
+def test_a_broken_wide_front_end_is_rejected(monkeypatch, mutate, message):
+    _mutated(monkeypatch, mutate)
+    with pytest.raises(BuildError) as err:
+        build(SPEC)
+    assert any(message in p for p in err.value.problems), err.value.problems
+
+
+def test_the_unmutated_tight_wrapper_builds(monkeypatch):
+    _mutated(monkeypatch, lambda es: None)
+    build(POLE)
+
+
+def test_an_underground_entrance_fed_from_the_side_is_rejected():
+    """A belt turning into an underground entrance from the side fills one lane only, so the trace refuses it."""
+    from draftsman.blueprintable import Blueprint
+    bp = Blueprint()
+    bp.entities.append(new_entity(pa.BELT, tile_position=(pa.PORT_X, pa.FAR_Y), direction=E))
+    bp.entities.append(new_entity(pa.UNDERGROUND, tile_position=(pa.PORT_X + 1, pa.FAR_Y), direction=S, io_type="input"))
+    bp.entities.append(new_entity(pa.UNDERGROUND, tile_position=(pa.PORT_X + 1, pa.FAR_Y + 3), direction=S, io_type="output"))
+    problems = pa._front_end_problems(bp, pa.GEO, 0)
+    assert any("doesn't take the items coming from" in p for p in problems), problems
+    bp.entities[1].direction = E  # fed from behind it is fine: the entrance itself is no longer the problem
+    assert not any("doesn't take" in p for p in pa._front_end_problems(bp, pa.GEO, 0))
+
 
 
 # --- the harness (real server; skipped without one) ---------------------------------------------------------
