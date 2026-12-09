@@ -14,6 +14,7 @@ STEP = {0: (0, -1), 4: (1, 0), 8: (0, 1), 12: (-1, 0)}
 LABEL = "display-panel"  # shows each input's item (P3); a label, not part of the block
 LABEL_GAP = 2  # tiles from an input's first belt to its label: one free tile between, where the supply belt joins
 DIRECTION = {v: k for k, v in STEP.items()}
+GENERATOR_TAG = "bps_"  # entity tags with this prefix are a generator's own bookkeeping, dropped before the string
 SPLITTER = {"transport-belt": "splitter", "fast-transport-belt": "fast-splitter",
             "express-transport-belt": "express-splitter", "turbo-transport-belt": "turbo-splitter"}
 
@@ -190,6 +191,11 @@ def build(spec: dict) -> BuildResult:
         # block gets; a port off its belt end would put them in the wrong place, so they wait for good ports
         for check in generators.CHECKS.get(spec["type"], ()):
             problems += check(bp)
+        # a generator may tag its entities (`bps_*`: a plant's role, for its own checks) because some machines carry no
+        # recipe to tell them apart (F13); the tags aren't part of the blueprint the player pastes
+        for e in bp.entities:
+            if e.tags and any(key.startswith(GENERATOR_TAG) for key in e.tags):
+                e.tags = {k: v for k, v in e.tags.items() if not k.startswith(GENERATOR_TAG)}
         ox, oy = origin(bp)
         port_problems = check_ports(bp, [replace(p, tile=(p.tile[0] - ox, p.tile[1] - oy)) for p in ports])
         problems += port_problems

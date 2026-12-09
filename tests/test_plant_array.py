@@ -8,7 +8,7 @@ import pytest
 from draftsman.constants import Direction
 from draftsman.entity import new_entity
 
-from blueprint_smith import checks, generators, harness
+from blueprint_smith import checks, effects, generators, harness, scope
 from blueprint_smith import optimise as opt
 from blueprint_smith.errors import BuildError, SpecError
 from blueprint_smith.evaluate import evaluate
@@ -310,6 +310,169 @@ def test_broken_layout_is_rejected(monkeypatch, mutate, message):
 def test_the_unmutated_wrapper_builds(monkeypatch):
     _mutated(monkeypatch, lambda es: None)
     build(SPEC)
+
+
+# --- any machine and intermediate (M2c E2) --------------------------------------------------------------------
+
+SCIENCE = "automation-science-pack"
+SCI = {"type": "plant_array", "item": SCIENCE, "rate": 240}
+A3 = "assembling-machine-3"
+A3_GEO = pa.Geo(A3, A3)
+
+
+def _modules(e) -> set[str]:
+    return {m.name for m in effects.modules_of(e)}
+
+
+def test_the_done_test_builds_as_the_plan_sized_it():
+    """docs/m2c-plan.md: science at 240/s is 8 assembler 3 a row (16 P) with 3-5 beacons each, gears in K, 245.4/s."""
+    r = build(SCI)
+    assert "8 automation-science-pack plants and 4 iron-gear-wheel plants per row, 2 rows" in r.notes
+    assert ("beacons per product plant, west to east: 3, 4, 4, 4, 4, 3, 3, 4; each row can make 122.70/s and "
+            "delivers 120.00/s (120/s wanted)") in r.notes
+    assert not [n for n in r.notes if n.startswith("WARNING")]
+    assert {(p.item, p.role, p.stack) for p in r.ports} == {("iron-plate", "input", 4), ("copper-plate", "input", 4),
+                                                           (SCIENCE, "output", 4)}
+    plants = [e for e in r.blueprint.entities if e.name == A3]
+    assert len(plants) == 24 and {e.recipe for e in plants} == {SCIENCE, "iron-gear-wheel"}
+    assert all(_modules(e) == {"productivity-module-3"} for e in plants)  # both recipes take productivity
+    assert {tuple(sorted(_modules(e))) for e in r.blueprint.entities if e.name == pa.BEACON} == {("speed-module-3",)}
+
+
+def test_row_2_builds_with_assembler_2_for_both_machines():
+    """Plan row 2: science at 57/s in assembler 2s is 4 a row, 57.5/s (3 a row makes under 43)."""
+    request = {"item": SCIENCE, "rate": 57, "product_machine": "assembling-machine-2",
+               "intermediate_machine": "assembling-machine-2"}
+    found = pa.skeletons(request)
+    assert [(s.spec["plants_per_row"], s.spec["east_beacon"], round(s.bound, 2)) for s in found][:2] == [
+        (4, False, 57.51), (4, True, 59.17)]
+    r = build(found[0].spec)
+    assert "4 automation-science-pack plants and 2 iron-gear-wheel plants per row, 2 rows" in r.notes
+    plants = [e for e in r.blueprint.entities if e.name == "assembling-machine-2"]
+    assert len(plants) == 12 and all(len(effects.modules_of(e)) == 2 for e in plants)  # its two slots, filled
+
+
+def test_a_recipe_that_refuses_productivity_gets_speed_modules():
+    """F25: a productivity module in a machine whose recipe refuses it is ejected, so the plants get speed-3 (boiler
+    and pipe both refuse it)."""
+    r = build({"type": "plant_array", "item": "boiler", "intermediate": "pipe", "rate": 4})
+    plants = [e for e in r.blueprint.entities if e.name == A3]
+    assert {e.recipe for e in plants} == {"boiler", "pipe"}
+    assert all(_modules(e) == {"speed-module-3"} for e in plants)
+
+
+def test_an_item_that_stacks_to_five_slows_the_output_inserters():
+    """F31: a flamethrower stacks to 5, and a legendary stack inserter drops 21.83/s of those onto a belt, not 80."""
+    r = build({"type": "plant_array", "item": "flamethrower", "rate": 4})
+    assert any("flamethrower plant -> output lane" in n and "carry 21.83/s" in n for n in r.notes), r.notes
+    assert any("carry 80.00/s" in n or "carry 87.47/s" in n for n in build(SCI).notes)
+    assert pa.Recipe("car", "engine-unit", ("steel-plate",), "steel-plate", "engine-unit").lane == 30  # a stack of 1
+    assert pa.Recipe(SCIENCE, "iron-gear-wheel", ("copper-plate",), "iron-plate", "iron-gear-wheel").lane == 120
+
+
+def test_the_roles_are_tags_the_string_never_carries():
+    r = build(SCI)
+    assert not [e for e in r.blueprint.entities if e.tags]
+    assert '"tags"' not in str(r.blueprint.to_dict())
+
+
+def test_check_flow_needs_the_role_tags(monkeypatch):
+    _mutated(monkeypatch, lambda es: [setattr(e, "tags", {}) for e in es])
+    with pytest.raises(BuildError) as err:
+        build(SPEC)
+    assert any("plants tagged as its product and as its intermediate" in p for p in err.value.problems)
+
+
+@pytest.mark.parametrize("spec, message", [
+    ({"item": "iron-gear-wheel"}, "can't be built yet"),  # its only intermediate is smelted
+    ({"item": "wooden-chest"}, "wooden-chest"),  # not an item the scope covers
+    ({"item": SCIENCE, "intermediate": "copper-plate"}, "can't be built yet"),  # smelted
+    ({"item": SCIENCE, "intermediate": "stone"}, "isn't an intermediate"),
+    ({"item": SCIENCE, "product_machine": pa.PLANT}, "no machines in"),  # the EM plant can't craft it
+    ({"item": SCIENCE, "product_machine": "assembling-machine-2", "intermediate_machine": A3}, None),  # builds
+    ({"item": RED, "intermediate_machine": A3}, "same size"),  # a 4x4 P over a 3x3 K: mixed rows come later
+    ({"item": SCIENCE, "product_machine": "electric-furnace"}, "no machines in"),
+    ({"item": SCIENCE, "product_machine": "stone-furnace"}, "no machines in"),
+    ({"item": SCIENCE, "product_machine": "no-such-machine"}, "no machines in"),
+])
+def test_machine_and_intermediate_choices(spec, message):
+    if message is None:
+        build({"type": "plant_array", "rate": 2, **spec})
+        return
+    with pytest.raises(SpecError, match=message):
+        build({"type": "plant_array", "rate": 2, **spec})
+
+
+def test_two_near_items_need_the_4_tall_machines():
+    """The front end for two near items is built for 4-tall machines only (docs/m2c-plan.md, E4)."""
+    assert pa._geos(scope.pairs_for("big-electric-pole")[0]) == [pa.GEO]  # EM P and K, two near items
+    assert not [p for p in scope.pairs_for("arithmetic-combinator") if len(p.near) == 2]
+
+
+def test_skeletons_build_and_expand_into_the_solver_approved_tuples():
+    skeletons = pa.skeletons({"item": SCIENCE, "rate": 240})
+    assert len(skeletons) == 4 and all(s.bound >= 0.98 * 240 for s in skeletons)
+    assert {s.spec.get("intermediate_machine", A3) for s in skeletons} == {A3, "assembling-machine-2"}
+    for s in skeletons:
+        build(s.spec)  # the representative builds
+        tunings = pa.expand(s)
+        assert tunings and all(t.spec["near_inserters"] == t.counts[0] and t.spec["output_inserters"] == t.counts[3]
+                               for t in tunings)
+    default = skeletons[0].spec
+    assert default.keys() == {"type", "item", "rate", "plants_per_row", "east_beacon", "near_inserters",
+                              "hand_inserters", "far_inserters", "output_inserters"}  # no machine keys: the defaults
+
+
+def test_the_optimiser_asks_the_plant_array_in_stages_and_the_circuit_block_alone_for_green():
+    from blueprint_smith import generators
+    assert "plant_array" in generators.SKELETONS and "plant_array" in generators.EXPANDERS
+    assert pa.skeletons({"item": "iron-gear-wheel", "rate": 10}) == []  # nothing this stage builds
+    assert pa.skeletons({"item": SCIENCE, "rate": 10_000}) == []
+    assert pa.skeletons({"item": SCIENCE, "rate": 240, "type": "circuit_block"}) == []
+    assert pa.skeletons({"item": "no-such-item", "rate": 10}) == []
+
+
+def _science_tiles():
+    row = pa.row_layout(8, A3_GEO)
+    poles = pa.pole_columns(row)
+    merge_x = max(row.end + 3, pa.band(row, A3_GEO)[-1] + pa.BEACON_SIZE)
+    rx = pa.output_plan(row, poles, 1, A3_GEO)[1]
+    return row, poles, merge_x, rx
+
+
+def test_the_lane_reset_finds_room_between_3_wide_plants():
+    """Two output inserters a 3-wide plant leave no 2 free columns beside them, so the plant before the reset takes
+    its leftmost columns; the red 4-wide block never needs that."""
+    row, poles, _, _ = _science_tiles()
+    for n_out in (1, 2):
+        plan, rx = pa.output_plan(row, poles, n_out, A3_GEO)
+        assert rx is not None and rx not in poles and rx + 1 not in poles
+        assert not {rx, rx + 1} & {x for xs in plan.values() for x in xs}
+    assert pa.room_counts(row, A3_GEO)[3] == 2
+    red, red_poles = pa.row_layout(4), pa.pole_columns(pa.row_layout(4))
+    assert pa.output_plan(red, red_poles, 2)[0][10] == [11, 12] and pa.output_plan(red, red_poles, 2)[1] == 13
+
+
+@pytest.mark.parametrize("what", ["turn-in B", "lane reset B", "riser side-load", "output inserter turned"])
+def test_broken_science_layout_is_rejected(monkeypatch, what):
+    """The flow check holds for 3x3 machines and one near item (T8, T9, T12), by mutation."""
+    row, poles, merge_x, rx = _science_tiles()
+    g = A3_GEO
+    first = sorted(row.products)[0]
+    out_x = pa.output_plan(row, poles, 1, g)[0][first][0]
+    mutate, message = {
+        "turn-in B": (_drop((merge_x, g.merge_y + 1)),
+                      f"no belt at ({merge_x}, {g.merge_y + 1}) bringing output B north into the merge"),
+        "lane reset B": (_drop((rx, g.out_b_y), name=pa.SPLITTER),
+                         f"row B: 0 lane reset splitters on its output belt at y={g.out_b_y}, not 1"),
+        "riser side-load": (_drop((pa.M_X - 1, pa.IN_Y)), "row A: no belt at (-3, -1) side-loading the riser from the west"),
+        "output inserter turned": (_turn((out_x, g.out_in_y), S, name=pa.INSERTER),
+                                   "moves items from output belt to product plant"),
+    }[what]
+    _mutated(monkeypatch, mutate)
+    with pytest.raises(BuildError) as err:
+        build(SCI)
+    assert any(message in p for p in err.value.problems), err.value.problems
 
 
 # --- the harness (real server; skipped without one) ---------------------------------------------------------
