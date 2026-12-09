@@ -1,8 +1,10 @@
 """Run a built blueprint in the headless harness and judge it (v2, amended P2).
 
 The verdict is a hard pass/fail: output below 98% of target fails, and so does any machine blocked on output for
-more than 5% of the window (unless it unloads only into other machines), or whose output backs up. A machine
-idle for want of ingredients or power only shows in the reported utilisation (harness/verdict.py).
+more than 5% of the window (unless it unloads only into other machines), or whose output backs up, or any burner
+that runs out of fuel for a single tick of the window (the harness feeds fuel without limit, so that means the layout
+doesn't deliver it; user, 2026-12-08). A machine idle for want of ingredients or power only shows in the reported
+utilisation (harness/verdict.py).
 """
 import math
 from dataclasses import dataclass

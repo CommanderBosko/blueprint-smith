@@ -51,7 +51,30 @@ class OutputMeasure:
 
 
 @dataclass(frozen=True)
+class Handoff:
+    """What one machine's inserters moved into one other machine over the window (direct insertion, such as an
+    intermediate plant K feeding a product plant P)."""
+    to: int  # index into HarnessResult.machines of the machine dropped into
+    inserters: int  # inserters taking from this machine and dropping into that one
+    items: int  # items those inserters let go of over the window
+
+
+@dataclass(frozen=True)
 class MachineMeasure:
+    """One furnace or assembling machine, as measured over the window.
+
+    Per-machine keys the mod writes (a result missing a key leaves the field at its default, so older results parse):
+      name, quality, position, recipe, working, statuses, crafts, output_growth, crafting_speed, productivity,
+      unloads, unload_hand: as the fields below.
+      burner: true when the machine takes fuel (it has a fuel inventory), false when it doesn't (electric). The
+        verdict judges `no_fuel` ticks on burners only.
+      handed_items: items the inserters unloading this machine let go of over the window, wherever they dropped
+        them (machines, belts, the ground). A K's use is its items per second (handed_items * 60 / window ticks,
+        see handed_rate) over what the solver says it can make; the report does that division.
+      hands_to: the machines those inserters dropped into, one entry per target, ordered by target index:
+        {"to": 1-based index into the result's machines list, "inserters": n, "items": items they moved}.
+        Belts and chests aren't listed, so sum(items) <= handed_items. An empty list: it feeds no machine.
+    """
     name: str
     position: tuple[float, float]  # entity centre, game coordinates
     working: float  # share of window ticks spent working/normal
@@ -65,6 +88,15 @@ class MachineMeasure:
     # inserters unloading it, by where they drop: "machine", "belt", "other", "nothing"; empty: not reported
     unloads: dict[str, int] = field(default_factory=dict)
     unload_hand: int | None = None  # the biggest hand among the inserters unloading it; None: not reported
+    burner: bool | None = None  # takes fuel (no_fuel is judged); False: electric; None: not reported
+    handed_items: int | None = None  # items its unloading inserters let go of over the window; None: not reported
+    hands_to: list[Handoff] = field(default_factory=list)  # the machines it handed items to; empty: none/not reported
+
+    def handed_rate(self, window_ticks: int) -> float | None:
+        """Items per second this machine handed on over a window of `window_ticks`; None: not reported."""
+        if self.handed_items is None or window_ticks <= 0:
+            return None
+        return self.handed_items * 60 / window_ticks
 
 
 @dataclass(frozen=True)
@@ -327,6 +359,16 @@ def _float(v) -> float | None:
     return None if v is None else float(v)
 
 
+def _handoff(h, machines: int) -> Handoff:
+    """A `hands_to` entry (the mod counts machines from 1) -> Handoff (from 0). Raises ValueError on a target that
+    isn't one of the `machines`."""
+    h = _dict(h)
+    to = int(h["to"]) - 1
+    if not 0 <= to < machines:
+        raise ValueError(f"hands_to names machine {to + 1} but the result has {machines}")
+    return Handoff(to, int(h.get("inserters", 0)), int(h.get("items", 0)))
+
+
 def _position(p) -> tuple[float, float]:
     if isinstance(p, dict):
         return float(p["x"]), float(p["y"])
@@ -395,7 +437,8 @@ def _parse(data, ports, warmup_ticks, window_ticks, wall, run_dir) -> HarnessRes
                 for p in out_ports]
 
     machines = []
-    for m in _list(data["machines"]):
+    raw_machines = _list(data["machines"])
+    for m in raw_machines:
         m = _dict(m)
         machines.append(MachineMeasure(
             name=str(m["name"]), position=_position(m["position"]), working=float(m["working"]),
@@ -404,7 +447,10 @@ def _parse(data, ports, warmup_ticks, window_ticks, wall, run_dir) -> HarnessRes
             quality=m.get("quality"), crafting_speed=_float(m.get("crafting_speed")),
             productivity=_float(m.get("productivity")),
             unloads={str(k): int(v) for k, v in _dict(m.get("unloads")).items()},
-            unload_hand=None if m.get("unload_hand") is None else int(m["unload_hand"])))
+            unload_hand=None if m.get("unload_hand") is None else int(m["unload_hand"]),
+            burner=None if m.get("burner") is None else bool(m["burner"]),
+            handed_items=None if m.get("handed_items") is None else int(m["handed_items"]),
+            hands_to=[_handoff(h, len(raw_machines)) for h in _list(m.get("hands_to"))]))
 
     inserters = []
     for i in _list(data.get("inserters")):

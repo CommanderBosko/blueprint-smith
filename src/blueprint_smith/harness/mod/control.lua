@@ -48,12 +48,32 @@ local function write_result()
       produced_rate = makers > 0 and produced * 60 / N or nil,
       lane_rates = {o.lanes[1] * 60 / N, o.lanes[2] * 60 / N}, other_items = o.other})
   end
+  -- What each machine handed on, from the inserters' counts (final only now: the last tick is counted after
+  -- record_unloads ran). Items go to the machine the inserters unloaded; drops onto belts count toward the total only.
+  local handed, hands_to = {}, {}
+  for _, info in ipairs(storage.inserter_info) do
+    local i = info.from
+    if i then
+      handed[i] = (handed[i] or 0) + info.moved
+      if info.to then
+        local per = hands_to[i] or {}
+        hands_to[i] = per
+        local h = per[info.to] or {to = info.to, inserters = 0, items = 0}
+        per[info.to] = h
+        h.inserters, h.items = h.inserters + 1, h.items + info.moved
+      end
+    end
+  end
   local machines = {}
   for i, m in ipairs(storage.machine_info) do
     local tl = storage.tally[i]
+    local list = {}
+    for _, h in pairs(hands_to[i] or {}) do table.insert(list, h) end
+    table.sort(list, function(a, b) return a.to < b.to end)
     table.insert(machines, {name = m.name, quality = m.quality, position = m.position, recipe = m.recipe,
       crafts = m.crafts or 0, output_growth = m.output_growth or 0, crafting_speed = m.crafting_speed,
-      unloads = m.unloads, unload_hand = m.unload_hand,
+      unloads = m.unloads, unload_hand = m.unload_hand, burner = m.burner,
+      handed_items = m.unloads and (handed[i] or 0) or nil, hands_to = list,
       productivity = m.productivity, working = ((tl.working or 0) + (tl.normal or 0)) / N, statuses = tl})
   end
   local inserters = {}
@@ -318,6 +338,7 @@ local function setup()
   end)
   for i, m in ipairs(storage.machines) do         -- positions in the port frame (relative to the origin)
     storage.machine_info[i] = {name = m.name, quality = m.quality.name,
+      burner = m.get_fuel_inventory() ~= nil,       -- the verdict fails a burner that runs out of fuel
       position = {m.position.x - storage.origin[1], m.position.y - storage.origin[2]}}
     storage.tally[i] = {}
   end
@@ -344,6 +365,8 @@ end
 -- Where each machine unloads, read once the inserters have run (their targets aren't set before). A machine that
 -- feeds only other machines (direct insertion) is paced by its consumer, so the verdict doesn't judge its blocking.
 -- The biggest hand among its unloading inserters is how far its result slots swing while it flows.
+-- Each unloading inserter also records which machine it takes from (inserter_info.from) and, when it drops into
+-- one, which (inserter_info.to), as indexes into storage.machines: write_result totals what it moved per pairing.
 local function record_unloads()
   local index = {}
   for i, m in ipairs(storage.machines) do
@@ -351,7 +374,7 @@ local function record_unloads()
     storage.machine_info[i].unloads = {}
     storage.machine_info[i].unload_hand = 0
   end
-  for _, e in ipairs(storage.inserters) do
+  for k, e in ipairs(storage.inserters) do
     local from, to = e.valid and e.pickup_target, e.valid and e.drop_target
     local i = from and index[from.unit_number]
     if i then
@@ -363,6 +386,8 @@ local function record_unloads()
       local info = storage.machine_info[i]
       info.unloads[kind] = (info.unloads[kind] or 0) + 1
       info.unload_hand = math.max(info.unload_hand, e.inserter_target_pickup_count)
+      local pair = storage.inserter_info[k]
+      pair.from, pair.to = i, kind == "machine" and index[to.unit_number] or nil
     end
   end
 end
