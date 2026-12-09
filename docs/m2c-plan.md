@@ -150,20 +150,9 @@ The harness stage is cheap when a pass lands in batch 1. A default run cap per s
 - **The foundry has no harness proof.** Whether its +50% base productivity shows in `products_finished` stays unverified.
 - **Run time.** Stone and steel furnace steel is a 16 s craft, so each run takes about 10 s instead of 6.
 
-## Readiness table (draft; finished in piece F, signed off by the user)
+## Readiness table
 
-| Deferred item | Code that would change | Extension or rewrite |
-|---|---|---|
-| Fluids | `ingredients()` ignores ingredient type (`plant_array.py:198-199`); `effects.py` drops fluids silently; a new port kind and an infinity-pipe feed in the harness; pipes beside the machines | rewrite of the row spacing |
-| Fission and fusion | heat and fluid machines outside the plant-array pattern | a new generator |
-| Gleba | `scope.py` (surface, spoilage); biochamber in `machines.py`; the harness needs spoilage timers | extension |
-| Intermediates from 2+ items | `Recipe.far: str` (`plant_array.py:185-190`, `:202`) becomes a tuple; far mode already carries a second lane | extension |
-| Chains of intermediates | `row_layout` becomes a tree, not P > K < P | rewrite |
-| Arrays with no intermediate | `recipe_for` with no K; a P-only `row_layout` | extension |
-| 3+ near items | the near belt has two lanes, so a second near belt or row | rewrite of the input side |
-| A second layout (one K feeds many) | a new hand-off geometry; K count from `sizing`; decided from the report | a new layout |
-| A beacon for a K shorter by 2 | the notch under K (rows `Hk..Hp`), only needed for a foundry P over a 3×3 K | extension |
-| A growth floor by items per craft | `verdict.py:27-33`, once a recipe makes more than 3 items a craft | extension |
+Finished in piece F, with the current code references, in [docs/m2c-report.md](m2c-report.md) (for the user's sign-off). The draft's rows are all there; it adds the two refusals and the fuel.
 
 ## Decisions (answered 2026-12-08)
 
@@ -218,3 +207,5 @@ The user answered "all recommended" to all seven, and confirmed the reading of t
   - **`check_flow`:** the near belt to K flow is allowed only where a burner K takes fuel there (`FUEL_FLOW`); red's mutation test for it caught that it had been allowed everywhere.
   - **Static sweep:** all 1534 rows (every scope pair with every machine pair built) build clean at rate 1; at each recipe's maximum rate 1530 build and 4 are the one-plant refusal above.
   - **Harness proofs (through `optimise`):** **row 6** (steel from iron ore, stone furnaces both, 1/s, coal on the near belt): 5 a row, 32x13, no beacons, **1.03/s crafted**, 16 burners and none out of fuel. **Row 7** (steel furnaces, 2/s): 5 a row, **2.06/s**. **Row 8** (low density structure, assembler 3 over a steel furnace K, 2/s, far-mode fuel, two near items, K unbeaconed): 5 a row, 42x20, **2.26/s crafted**, lanes 1.07/1.07, 6 burners none out of fuel; the assembler 3s are 4% busy (at this rate the block is far larger than it needs).
+- **2026-12-09, F built (the comparison report), sign-off pending.** `blueprint-smith compare [ROW ...] [-o FILE]` runs `optimise` through the harness on the done test, rows 1-8 and the mixed-sizes proof (`compare.REQUESTS`) and prints a Markdown table: the footprint, the P and K counts, each K's use (items per second handed on over what it can make, from the harness's `handed_items` and measured crafting speed) and an estimate for one K feeding many. `docs/m2c-report.md` holds the table and what it says, the second-layout decision, and the readiness table. `tests/test_m2c_coverage.py` builds all 162 pairs statically (each with the machine pair a rotation gives it, at rate 1 and at 4 a row; 170 builds covering all 38 machine combinations the generator offers, of which the plan's 25 electric ones are 22 and the other 3 are an assembler over an electromagnetic plant, refused as a K taller than its P).
+  - **The reading:** every K-limited row has its K at 100% (one K feeding many saves nothing there); the K-idle rows are the done test (gear block K at 10%, the furnace block's at 52%), row 2 (14%), row 5 (36%) and row 1 (26%), where the estimate is 17-29% of the footprint. Recommended: not now, and look at the in-game result first.

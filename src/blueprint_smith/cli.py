@@ -10,6 +10,7 @@ import sys
 from draftsman.utils import string_to_JSON
 
 from . import generators, harness
+from .compare import REQUESTS, compare, render
 from .errors import BuildError, SpecError
 from .evaluate import evaluate
 from .optimise import SKELETON_RUNS, Optimised, optimise
@@ -166,6 +167,24 @@ def _cmd_optimise(args) -> int:
     return 0
 
 
+def _cmd_compare(args) -> int:
+    unknown = [n for n in args.rows or () if n not in REQUESTS]
+    if unknown:
+        print(f"unknown row(s) {unknown}; the rows are {list(REQUESTS)}", file=sys.stderr)
+        return 2
+    try:
+        rows = compare({n: REQUESTS[n] for n in args.rows} if args.rows else None)
+    except (harness.HarnessUnavailable, harness.HarnessError) as e:
+        return _harness_failed(e)
+    text = render(rows)
+    if args.output:
+        with open(args.output, "w") as f:
+            f.write(text)
+    else:
+        print(text, end="")
+    return 0 if all(r.passed for r in rows) else 1
+
+
 def _cmd_install_server(_args) -> int:
     print(harness.install_server())
     return 0
@@ -222,6 +241,12 @@ def main(argv: list[str] | None = None) -> int:
                         f"default {SKELETON_RUNS})")
     o.add_argument("--keep-run", action="store_true", help="keep every harness run directory for inspection")
     o.set_defaults(fn=_cmd_optimise)
+    cp = sub.add_parser("compare", help="run the optimiser on the M2c proof table and report each winner's footprint, "
+                                         "how much of each intermediate machine it used, and an estimate for one "
+                                         "intermediate machine feeding many (Markdown on stdout)")
+    cp.add_argument("rows", nargs="*", help=f"rows to run, by name (default: all of {list(REQUESTS)})")
+    cp.add_argument("-o", "--output", help="write the report to a file instead of stdout")
+    cp.set_defaults(fn=_cmd_compare)
     i = sub.add_parser("install-server", help=f"download the Factorio {harness.REQUIRED_VERSION} headless server")
     i.set_defaults(fn=_cmd_install_server)
     d = sub.add_parser("decode", help="print a blueprint string as JSON (STRING or @file)")
